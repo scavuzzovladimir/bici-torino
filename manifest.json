@@ -1,0 +1,18 @@
+{
+  "name": "Bici Torino",
+  "short_name": "Bici Torino",
+  "description": "Navigatore per la bici a Torino: ciclabili, dislivelli e binari del tram.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#eef1f3",
+  "theme_color": "#0b8d7d",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

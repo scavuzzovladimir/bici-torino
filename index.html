@@ -1522,6 +1522,8 @@ function chiediStatoOffline() {
 function testoOffline() {
   if (!('serviceWorker' in navigator)) return 'Uso senza rete non disponibile qui.';
   const o = S.offline;
+  if (o && o.vietato) return 'Uso senza rete non disponibile in questa pagina: ' +
+    'serve la versione pubblicata su un sito.';
   if (!o) return 'Copia locale in preparazione...';
   if (o.presenti >= o.totale) return 'Pronta all&#39;uso senza rete: mappa e civici sono sul telefono.';
   return `Copia locale incompleta (${o.presenti} file su ${o.totale}): riapri l&#39;app in wifi.`;
@@ -2009,7 +2011,9 @@ async function boot() {
         }
       });
       chiediStatoOffline();
-    }).catch(() => {});
+      setTimeout(chiediStatoOffline, 3000);
+    }).catch(() => { S.offline = {vietato: true};
+      const el = $('offState'); if (el) el.textContent = testoOffline(); });
   }
 }
 boot();

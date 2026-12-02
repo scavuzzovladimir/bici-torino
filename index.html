@@ -1515,6 +1515,18 @@ function openPanel(kind) {
         store('layers', S.layers); draw(); };
   }
 }
+function chiediStatoOffline() {
+  const sw = navigator.serviceWorker;
+  if (sw && sw.controller) sw.controller.postMessage('stato');
+}
+function testoOffline() {
+  if (!('serviceWorker' in navigator)) return 'Uso senza rete non disponibile qui.';
+  const o = S.offline;
+  if (!o) return 'Copia locale in preparazione...';
+  if (o.presenti >= o.totale) return 'Pronta all&#39;uso senza rete: mappa e civici sono sul telefono.';
+  return `Copia locale incompleta (${o.presenti} file su ${o.totale}): riapri l&#39;app in wifi.`;
+}
+
 function renderDataCard() {
   const c = $('dataCard'); if (!c) return;
   const G = S.G;
@@ -1985,6 +1997,20 @@ async function boot() {
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && S.navOn && !S.wakeLock) requestWakeLock();
   });
+
+  // Copia locale dell'app, per pedalare dove non c'e' campo. Funziona solo
+  // su un sito vero: dentro una pagina pubblicata su Claude non e' permesso.
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js').then(() => {
+      navigator.serviceWorker.addEventListener('message', ev => {
+        if (ev.data && ev.data.tipo === 'stato') {
+          S.offline = ev.data;
+          const el = $('offState'); if (el) el.textContent = testoOffline();
+        }
+      });
+      chiediStatoOffline();
+    }).catch(() => {});
+  }
 }
 boot();
 </script>

@@ -170,8 +170,10 @@ input[type=number], input[type=text] {
   border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; width: 100%;
 }
 .switch { position: relative; width: 44px; height: 26px; flex: 0 0 44px; }
-.switch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
-.switch span { position: absolute; inset: 0; background: var(--line); border-radius: 13px; transition: background .15s; }
+.switch input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; margin: 0;
+  cursor: pointer; z-index: 1; }
+.switch span { position: absolute; inset: 0; background: var(--line); border-radius: 13px;
+  transition: background .15s; pointer-events: none; }
 .switch span::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px;
   background: #fff; border-radius: 50%; transition: transform .15s; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
 .switch input:checked + span { background: var(--accent); }
@@ -205,11 +207,6 @@ input[type=number], input[type=text] {
   background: var(--fg); color: var(--bg); padding: 10px 16px; border-radius: 20px;
   font-size: 14px; box-shadow: var(--shadow); max-width: min(92vw, 420px); text-align: center;
 }
-#qbadge {
-  position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px; padding: 0 4px;
-  background: var(--bad); color: #fff; border-radius: 9px; font: 600 11px/18px Inter, sans-serif;
-  text-align: center;
-}
 .chip { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 12px;
         background: var(--surface-2); border: 1px solid var(--line); margin: 0 6px 6px 0; }
 .chip.c1 { color: var(--c1); } .chip.c3 { color: var(--c3); }
@@ -234,7 +231,6 @@ input[type=number], input[type=text] {
 <div id="fabs">
   <button class="icon-btn" id="btnLoc" title="Centra sulla posizione" aria-label="Posizione">◎</button>
   <button class="icon-btn" id="btnLayers" title="Cosa mostrare" aria-label="Livelli">◳</button>
-  <button class="icon-btn" id="btnQueue" title="Domande in attesa" aria-label="Domande" style="position:relative">?<span id="qbadge" hidden>0</span></button>
 </div>
 
 <div id="sheet" hidden></div>
@@ -266,7 +262,16 @@ const F = {
   TRAM_LIVE: 16, TRAM_DEAD: 32, STEPS: 64, SIDEWALK: 128, PEDESTRIAN: 256,
   TUNNEL: 512, BRIDGE: 1024, MAIN_ROAD: 2048, TRAM_OWN: 4096, PARK: 8192,
   LIT_YES: 16384, LIT_NO: 32768,
+  AREA_VIETATA: 1 << 16,   // cimitero, zona militare, cantiere
+  ACCESSO_PRIV: 1 << 17,
+  STIMA_SPAZIO: 1 << 18,   // lo spazio accanto alle rotaie e' stimato
+  CONFERMATO: 1 << 19,     // verificato pedalando
+  SERV_PRIVATO: 1 << 20,   // accesso, corsia di parcheggio
+  SERV_INTERNO: 1 << 21,   // strada di servizio senza nome
 };
+// Spazio accanto alle rotaie
+const SP = {NO_APPLICA: 0, SI: 1, STRETTO: 2, NO: 3};
+const SP_TESTO = {1: 'ci passa una bici', 2: 'stretto', 3: 'non ci passa'};
 const POI_NAME = {1:'semaforo', 2:'attraversamento', 3:'fontanella', 4:'rastrelliera',
                   5:'officina bici', 6:'dissuasore', 7:'stop', 8:'negozio bici'};
 
@@ -275,7 +280,9 @@ const S = {
   G: null,                 // grafo
   dem: null,               // {g, rows, cols, s, w, dlat, dlon}
   adj: null,               // lista di adiacenza
-  view: {lat: 45.0703, lon: 7.6869, mpp: 3.2},   // metri per pixel
+  view: {lat: 45.0703, lon: 7.6869, mpp: 3.2, bearing: 0},  // mpp = metri per pixel
+  anchorY: 0.5,            // dove sta il puntino sullo schermo: 0.5 centro, 0.72 in navigazione
+  bearingTarget: 0,        // direzione verso cui ruotare, raggiunta gradualmente
   from: null, to: null,    // {lat, lon, name}
   gps: null,               // {lat, lon, acc, speed, heading, ts}
   gpsState: 'off',         // off | asking | on | denied | blocked
@@ -286,10 +293,10 @@ const S = {
   navOn: false, navIdx: 0, lastWarnedHill: -1, offRouteSince: 0,
   sel: null,               // arco selezionato
   layers: {signals: true, poi: true, rails: true, names: true, shade: true},
-  prefs: {speed: 13, hillStart: 5, hillHard: 8, avoidHills: false, warnM: 150, tol: 10},
+  prefs: {speed: 13, hillStart: 5, hillHard: 8, avoidHills: false, warnM: 150, tol: 10,
+          navZoom: 0.55, ruota: true},
   reports: {tram: {}, light: {}, banned: {}, surface: {}},
-  queue: [],               // domande in attesa
-  db: null, uid: null, dbWritable: true,
+  offline: null,           // stato della copia locale
   pickMode: null,          // 'from' | 'to'
 };
 
@@ -360,8 +367,8 @@ function demAt(lat, lon) {
 async function loadGraph() {
   const ab = await fetchData('grafo');
   const dv = new DataView(ab);
-  if (String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3)) !== 'BTG1')
-    throw new Error('formato non riconosciuto');
+  const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
+  if (magic !== 'BTG2') throw new Error('formato non riconosciuto: ' + magic);
   const nN = dv.getUint32(8, true), nE = dv.getUint32(12, true), nP = dv.getUint32(16, true);
   const namesLen = dv.getUint32(24, true), nPoi = dv.getUint32(28, true);
   const bbox = [dv.getInt32(32,true)/1e7, dv.getInt32(36,true)/1e7,
@@ -374,13 +381,14 @@ async function loadGraph() {
     nEle[i] = dv.getInt16(o + 8, true);
   }
   const eA = new Uint32Array(nE), eB = new Uint32Array(nE), ePts = new Uint32Array(nE),
-        ePtN = new Uint16Array(nE), eFlag = new Uint16Array(nE), eCls = new Uint8Array(nE),
-        eLen = new Uint16Array(nE), eName = new Uint32Array(nE);
-  for (let i = 0; i < nE; i++, o += 24) {
+        ePtN = new Uint16Array(nE), eFlag = new Uint32Array(nE), eCls = new Uint8Array(nE),
+        eLen = new Uint16Array(nE), eName = new Uint32Array(nE), eSp = new Uint8Array(nE);
+  for (let i = 0; i < nE; i++, o += 28) {
     eA[i] = dv.getUint32(o, true); eB[i] = dv.getUint32(o + 4, true);
-    ePts[i] = dv.getUint32(o + 8, true); ePtN[i] = dv.getUint16(o + 12, true);
-    eFlag[i] = dv.getUint16(o + 14, true); eCls[i] = dv.getUint8(o + 16);
-    eLen[i] = dv.getUint16(o + 18, true); eName[i] = dv.getUint32(o + 20, true);
+    ePts[i] = dv.getUint32(o + 8, true); eName[i] = dv.getUint32(o + 12, true);
+    eFlag[i] = dv.getUint32(o + 16, true); ePtN[i] = dv.getUint16(o + 20, true);
+    eLen[i] = dv.getUint16(o + 22, true); eCls[i] = dv.getUint8(o + 24);
+    eSp[i] = dv.getUint8(o + 25);
   }
   const pLat = new Float64Array(nP), pLon = new Float64Array(nP);
   for (let i = 0; i < nP; i++, o += 8) {
@@ -401,7 +409,7 @@ async function loadGraph() {
     const s = dec.decode(namesBuf.subarray(idx, e));
     nameCache.set(idx, s); return s;
   };
-  S.G = {nN, nE, nLat, nLon, nEle, eA, eB, ePts, ePtN, eFlag, eCls, eLen, eName,
+  S.G = {nN, nE, nLat, nLon, nEle, eA, eB, ePts, ePtN, eFlag, eCls, eLen, eName, eSp,
          pLat, pLon, poiLat, poiLon, poiT, nPoi, nameOf, bbox};
   buildAdj(); buildGrid(); buildIndex();
 }
@@ -692,18 +700,35 @@ function resize() {
   shadeCache = null;
   draw();
 }
+// La vista puo' essere ruotata: in navigazione la direzione di marcia sta in
+// alto, come su un navigatore d'auto. Tutto passa da qui, anche il tocco.
 function proj(lat, lon) {
   const v = S.view, k = 1 / v.mpp;
-  return [W/2 + (lon - v.lon) * mlon(v.lat) * k, H/2 - (lat - v.lat) * MLAT * k];
+  let dx = (lon - v.lon) * mlon(v.lat) * k;
+  let dy = -(lat - v.lat) * MLAT * k;
+  if (v.bearing) {
+    const a = -v.bearing * Math.PI / 180, c = Math.cos(a), si = Math.sin(a);
+    const nx = dx * c - dy * si; dy = dx * si + dy * c; dx = nx;
+  }
+  return [W / 2 + dx, H * S.anchorY + dy];
 }
 function unproj(x, y) {
   const v = S.view, k = v.mpp;
-  return [v.lat - (y - H/2) * k / MLAT, v.lon + (x - W/2) * k / mlon(v.lat)];
+  let dx = x - W / 2, dy = y - H * S.anchorY;
+  if (v.bearing) {
+    const a = v.bearing * Math.PI / 180, c = Math.cos(a), si = Math.sin(a);
+    const nx = dx * c - dy * si; dy = dx * si + dy * c; dx = nx;
+  }
+  return [v.lat - dy * k / MLAT, v.lon + dx * k / mlon(v.lat)];
+}
+// Lo schermo ruotato copre un'area piu' grande dei suoi lati: prendo il raggio.
+function viewRadiusM() {
+  return Math.hypot(W, H) * S.view.mpp * 0.62;
 }
 function viewBounds() {
-  const a = unproj(-40, -40), b = unproj(W + 40, H + 40);
-  return {s: Math.min(a[0], b[0]), n: Math.max(a[0], b[0]),
-          w: Math.min(a[1], b[1]), e: Math.max(a[1], b[1])};
+  const c = unproj(W / 2, H * S.anchorY), r = viewRadiusM();
+  const dLat = r / MLAT, dLon = r / mlon(c[0]);
+  return {s: c[0] - dLat, n: c[0] + dLat, w: c[1] - dLon, e: c[1] + dLon};
 }
 
 let shadeCache = null;
@@ -821,7 +846,29 @@ function draw() {
 
   drawMarkers();
   drawCrosshair();
+  drawCompass();
 }
+
+// Indica dov'e' il nord quando la vista e' ruotata: senza, si perde l'orientamento.
+function drawCompass() {
+  if (!S.view.bearing) return;
+  const x = W - 34, y = 108, a = -S.view.bearing * Math.PI / 180;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.fillStyle = col('--surface'); ctx.strokeStyle = col('--line'); ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.arc(0, 0, 17, 0, 7); ctx.fill(); ctx.stroke();
+  ctx.rotate(a);
+  ctx.beginPath(); ctx.moveTo(0, -12); ctx.lineTo(5, 3); ctx.lineTo(0, 0); ctx.lineTo(-5, 3);
+  ctx.closePath(); ctx.fillStyle = col('--bad'); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(0, 12); ctx.lineTo(5, -3); ctx.lineTo(0, 0); ctx.lineTo(-5, -3);
+  ctx.closePath(); ctx.fillStyle = col('--fg-dim'); ctx.fill();
+  ctx.restore();
+  ctx.save();
+  ctx.fillStyle = col('--fg-dim'); ctx.font = '600 9px Inter, sans-serif';
+  ctx.textAlign = 'center'; ctx.fillText('N', x, y - 21);
+  ctx.restore();
+}
+
 function path(e) {
   const G = S.G, o = G.ePts[e], n = G.ePtN[e];
   let p = proj(G.pLat[o], G.pLon[o]);
@@ -934,20 +981,27 @@ function drawMarkers() {
     ctx.fillStyle = col('--gps'); ctx.globalAlpha = .16;
     ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
     ctx.globalAlpha = 1;
-    ctx.beginPath(); ctx.arc(x, y, 7, 0, 7); ctx.fill();
-    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.5; ctx.stroke();
-    if (S.gps.heading != null && !isNaN(S.gps.heading)) {
-      const a = (S.gps.heading - 90) * Math.PI / 180;
-      ctx.beginPath(); ctx.moveTo(x + Math.cos(a) * 9, y + Math.sin(a) * 9);
-      ctx.lineTo(x + Math.cos(a) * 17, y + Math.sin(a) * 17);
-      ctx.strokeStyle = col('--gps'); ctx.lineWidth = 3; ctx.stroke();
+    // direzione sullo schermo: se la mappa e' girata, la freccia punta in alto
+    const hd = S.gps.heading;
+    const rel = (hd != null && !isNaN(hd)) ? (hd - S.view.bearing) : null;
+    if (rel != null) {
+      const a = (rel - 90) * Math.PI / 180;
+      ctx.translate(x, y); ctx.rotate(a + Math.PI / 2);
+      ctx.beginPath();
+      ctx.moveTo(0, -12); ctx.lineTo(8, 9); ctx.lineTo(0, 5); ctx.lineTo(-8, 9);
+      ctx.closePath();
+      ctx.fillStyle = col('--gps'); ctx.fill();
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+    } else {
+      ctx.beginPath(); ctx.arc(x, y, 7, 0, 7); ctx.fill();
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.5; ctx.stroke();
     }
     ctx.restore();
   }
 }
 function drawCrosshair() {
   if (!S.pickMode) return;
-  const x = W / 2, y = H / 2;
+  const x = W / 2, y = H * S.anchorY;
   ctx.save(); ctx.strokeStyle = col('--accent'); ctx.lineWidth = 2;
   ctx.beginPath(); ctx.arc(x, y, 13, 0, 7); ctx.stroke();
   ctx.beginPath(); ctx.moveTo(x - 20, y); ctx.lineTo(x - 5, y);
@@ -974,8 +1028,12 @@ cv.addEventListener('pointermove', ev => {
   const prev = pointers.get(ev.pointerId);
   pointers.set(ev.pointerId, [ev.clientX, ev.clientY]);
   if (pointers.size === 1) {
-    const dx = ev.clientX - prev[0], dy = ev.clientY - prev[1];
+    let dx = ev.clientX - prev[0], dy = ev.clientY - prev[1];
     if (Math.abs(dx) + Math.abs(dy) > 2) dragged = true;
+    if (S.view.bearing) {
+      const a = S.view.bearing * Math.PI / 180, c = Math.cos(a), si = Math.sin(a);
+      const nx = dx * c - dy * si; dy = dx * si + dy * c; dx = nx;
+    }
     S.view.lon -= dx * S.view.mpp / mlon(S.view.lat);
     S.view.lat += dy * S.view.mpp / MLAT;
     S.follow = false;
@@ -1002,7 +1060,12 @@ function zoomBy(f) {
 }
 function onTap(cx, cy) {
   const r = cv.getBoundingClientRect();
-  const [lat, lon] = unproj(cx - r.left, cy - r.top);
+  const px = cx - r.left, py = cy - r.top;
+  // la bussola rimette il nord in alto
+  if (S.view.bearing && Math.hypot(px - (W - 34), py - 108) < 24) {
+    spinVerso(0); S.follow = false; return;
+  }
+  const [lat, lon] = unproj(px, py);
   if (S.pickMode) return;                       // la scelta avviene col mirino
   const e = nearestEdge(lat, lon, 60);
   if (e == null) { S.sel = null; closeSheet(); draw(); return; }
@@ -1050,12 +1113,7 @@ function edgeCost(e, dir, prof) {
   const a = dir > 0 ? G.eA[e] : G.eB[e], b = dir > 0 ? G.eB[e] : G.eA[e];
   const dz = G.nEle[b] - G.nEle[a];
   const grade = clamp(dz / len, -0.25, 0.25);
-  let cls = G.eCls[e];
-  const rep = S.reports.tram[key];
-  if (cls === 5 && rep && rep.space === true) cls = 2;        // l'utente dice che c'e' spazio
-  if (cls !== 5 && rep && rep.space === false) cls = 5;
-  const sr = S.reports.surface[key];
-  if (sr && sr.cls) cls = sr.cls;
+  const cls = G.eCls[e];
   const t = len / speedOn(cls, grade);
   let risk = CLS[cls].risk;
   if (fl & F.MAIN_ROAD) risk += 0.25;
@@ -1063,6 +1121,12 @@ function edgeCost(e, dir, prof) {
   if (fl & F.PEDESTRIAN) risk += 0.08;
   if (fl & F.STEPS) risk += 8;
   if (fl & F.CYCLE_TRACK) risk = Math.max(0, risk - 0.08);
+  // Non sono strade di passaggio: viali di cimiteri, cortili, corsie di
+  // parcheggio, accessi privati. Restano percorribili solo se sono la meta.
+  if (fl & F.AREA_VIETATA) risk += 60;
+  if (fl & F.ACCESSO_PRIV) risk += 14;
+  if (fl & F.SERV_PRIVATO) risk += 9;
+  if (fl & F.SERV_INTERNO) risk += 2.5;
   // di notte, i tratti bui nei parchi pesano
   if (isNight() && (fl & F.PARK)) {
     const lz = S.reports.light[zoneKey(G.nLat[a], G.nLon[a])];
@@ -1137,7 +1201,7 @@ function summarize(edges, nodes) {
   const G = S.G;
   let time = 0, dist = 0, up = 0, down = 0;
   const mix = {1:0, 2:0, 3:0, 4:0, 5:0};
-  const pts = [], steps = [], hills = [], issues = [];
+  const pts = [], steps = [], hills = [], issues = [], vietati = [];
   for (let i = 0; i < edges.length; i++) {
     const e = edges[i], from = nodes[i], to = nodes[i+1];
     const fwd = G.eA[e] === from;
@@ -1148,11 +1212,8 @@ function summarize(edges, nodes) {
     const len = Math.max(1, G.eLen[e]);
     const dz = G.nEle[to] - G.nEle[from];
     const grade = clamp(dz / len, -0.25, 0.25);
-    let cls = G.eCls[e];
-    const key = segKey(e), rep = S.reports.tram[key], sr = S.reports.surface[key];
-    if (cls === 5 && rep && rep.space === true) cls = 2;
-    if (cls !== 5 && rep && rep.space === false) cls = 5;
-    if (sr && sr.cls) cls = sr.cls;
+    const cls = G.eCls[e];
+    const key = segKey(e);
     time += len / speedOn(cls, grade);
     dist += len; mix[cls] += len;
     if (dz > 0) up += dz; else down -= dz;
@@ -1161,10 +1222,12 @@ function summarize(edges, nodes) {
                   name: G.nameOf(G.eName[e]), hard: grade * 100 >= S.prefs.hillHard});
     if (cls === 5) issues.push({at: dist - len, len, name: G.nameOf(G.eName[e]),
                                 dead: !!(G.eFlag[e] & F.TRAM_DEAD), key});
+    if (G.eFlag[e] & F.AREA_VIETATA) vietati.push({at: dist - len, len,
+                                name: G.nameOf(G.eName[e]) || 'tratto senza nome'});
     steps.push({e, from, to, len, cls, name: G.nameOf(G.eName[e]), at: dist - len,
                 flag: G.eFlag[e], key});
   }
-  return {edges, nodes, pts, time, dist, up, down, mix, steps, hills, issues};
+  return {edges, nodes, pts, time, dist, up, down, mix, steps, hills, issues, vietati};
 }
 
 // fast: quasi puro tempo, serve da riferimento per la regola del tempo in più.
@@ -1278,6 +1341,12 @@ function showRouteSheet() {
       ).join(' · ')}${list.length > 3 ? ' e altre ' + (list.length - 3) + ' vie' : ''}.
       Non so se ci sia spazio tra rotaie e marciapiede: quando ci passi, dimmelo e me lo ricordo.</div>`;
   }
+  if (rt.vietati && rt.vietati.length) {
+    const tot = rt.vietati.reduce((a, b) => a + b.len, 0);
+    h += `<div class="alert bad"><b>Attraversa un&#39;area non di passaggio: ${fmtM(tot)}</b>
+      ${esc(rt.vietati.map(v => v.name).filter((v, i, a) => a.indexOf(v) === i).slice(0, 3).join(' · '))}.
+      Puo&#39; essere un cimitero, un cantiere o un cortile: controlla se e&#39; aperto.</div>`;
+  }
   if (rt.hills.length) {
     const hard = rt.hills.filter(x => x.hard);
     const worst = rt.hills.reduce((a, b) => b.grade > a.grade ? b : a);
@@ -1348,10 +1417,8 @@ function showSteps() {
 
 function showEdgeSheet(e, lat, lon) {
   const G = S.G, fl = G.eFlag[e], key = segKey(e);
-  const rep = S.reports.tram[key] || {};
   const nm = G.nameOf(G.eName[e]) || 'tratto senza nome';
-  let cls = G.eCls[e];
-  if (cls === 5 && rep.space === true) cls = 2;
+  const cls = G.eCls[e], sp = G.eSp[e];
   const chips = [];
   if (fl & F.TRAM_LIVE) chips.push('<span class="chip c5">rotaie attive</span>');
   if (fl & F.TRAM_DEAD) chips.push('<span class="chip c5">rotaie dismesse</span>');
@@ -1363,51 +1430,47 @@ function showEdgeSheet(e, lat, lon) {
   if (fl & F.STEPS) chips.push('<span class="chip">scale</span>');
   if (fl & F.PARK) chips.push('<span class="chip">in un parco</span>');
   if (fl & F.LIT_NO) chips.push('<span class="chip">senza illuminazione</span>');
+  if (fl & F.AREA_VIETATA) chips.push('<span class="chip c5">area da non attraversare</span>');
+  if (fl & F.ACCESSO_PRIV) chips.push('<span class="chip">accesso privato</span>');
+  if (fl & F.SERV_PRIVATO) chips.push('<span class="chip">corsia di servizio</span>');
+  else if (fl & F.SERV_INTERNO) chips.push('<span class="chip">strada interna</span>');
   const a = G.eA[e], b = G.eB[e];
   const grade = (G.nEle[b] - G.nEle[a]) / Math.max(1, G.eLen[e]) * 100;
   const banned = !!S.reports.banned[key];
 
   let h = `<div class="sheet-h"><h2>${esc(nm)}</h2>
-      <button class="icon-btn" id="shClose" aria-label="Chiudi">✕</button></div>
+      <button class="icon-btn" id="shClose" aria-label="Chiudi">&#10005;</button></div>
     <div class="row"><div class="grow">
       <div><span class="chip ${CLS[cls].v}">${esc(CLS[cls].n)}</span>${chips.join('')}</div>
       <div class="sub">${fmtM(G.eLen[e])} · quota ${G.nEle[a]} m ·
         pendenza ${grade >= 0 ? '+' : ''}${grade.toFixed(1)}%</div>
     </div></div>`;
 
-  if (fl & (F.TRAM_LIVE | F.TRAM_DEAD)) {
-    h += `<h3 style="margin-top:16px">C&#39;è spazio per la bici?</h3>
-      <p class="hint">Tra le rotaie e il marciapiede. Se c&#39;è, smetto di evitare questo tratto.</p>
-      <div class="btn-row" style="margin-top:8px">
-        <button class="btn ${rep.space === true ? 'primary' : ''}" data-sp="1">Sì, c&#39;è spazio</button>
-        <button class="btn ${rep.space === false ? 'primary' : ''}" data-sp="0">No, è stretto</button>
-      </div>
-      <div class="row" style="margin-top:10px"><div class="grow">
-        <label for="ownLane">Il tram ha una corsia sua</label>
-        <div class="sub">Se sì, i binari non sono sulla carreggiata</div></div>
-        <span class="switch"><input type="checkbox" id="ownLane" ${rep.ownLane ? 'checked' : ''}><span></span></span>
-      </div>`;
+  if (sp) {
+    const verificato = !!(fl & F.CONFERMATO);
+    h += `<div class="alert ${sp === SP.NO ? 'bad' : ''}" style="margin-top:12px">
+      <b>Accanto alle rotaie: ${esc(SP_TESTO[sp])}</b>
+      ${verificato
+        ? 'Verificato pedalando: questo dato viene da una tua segnalazione.'
+        : 'Stima calcolata dalla larghezza della carreggiata e da quanto i binari ' +
+          'sono spostati dall&#39;asse. Da verificare sul posto.'}</div>`;
   }
-  h += `<h3 style="margin-top:16px">Fondo</h3>
-    <div class="btn-row">
-      ${[1,2,3,4].map(c => `<button class="btn" data-su="${c}">${esc(CLS[c].n)}</button>`).join('')}
-    </div>
-    <div class="btn-row" style="margin-top:12px">
+  if (fl & F.AREA_VIETATA)
+    h += `<div class="alert bad"><b>Non e&#39; una strada di passaggio</b>
+      Cade dentro un&#39;area come un cimitero, un cantiere o una zona militare.
+      Il percorso la usa solo se e&#39; la tua meta.</div>`;
+
+  h += `<div class="btn-row" style="margin-top:14px">
       <button class="btn ${banned ? 'primary' : 'danger'}" id="banBtn">
         ${banned ? 'Tratto escluso: riammetti' : 'Non passare mai qui'}</button>
       <button class="btn" id="goHere">Vai qui</button>
-    </div>`;
+    </div>
+    <p class="hint" style="margin-top:10px">Per correggere il fondo o lo spazio tra le
+      rotaie, raccontamelo a fine giro: lo sistemo nei dati dell&#39;app.</p>`;
   openSheet(h);
   $('shClose').onclick = () => { S.sel = null; closeSheet(); draw(); };
-  for (const btn of document.querySelectorAll('[data-sp]'))
-    btn.onclick = () => saveTram(key, btn.dataset.sp === '1', e);
-  if ($('ownLane')) $('ownLane').onchange = ev =>
-    saveReport('tram', key, {ownLane: ev.target.checked});
-  for (const btn of document.querySelectorAll('[data-su]'))
-    btn.onclick = () => { saveReport('surface', key, {cls: +btn.dataset.su});
-      toast('Fondo aggiornato: ' + CLS[+btn.dataset.su].n); afterReport(); };
   $('banBtn').onclick = () => {
-    if (banned) { delete S.reports.banned[key]; saveReport('banned', key, null); toast('Tratto riammesso'); }
+    if (banned) { saveReport('banned', key, null); toast('Tratto riammesso'); }
     else { saveReport('banned', key, {ts: Date.now(), name: nm}); toast('Non lo userò più'); }
     afterReport();
   };
@@ -1416,11 +1479,7 @@ function showEdgeSheet(e, lat, lon) {
     setTo(G.pLat[h2], G.pLon[h2], nm);
   };
 }
-function saveTram(key, space, e) {
-  saveReport('tram', key, {space, ts: Date.now(), hour: new Date().getHours()});
-  toast(space ? 'Segnato: c\'è spazio, smetto di evitarlo' : 'Segnato: stretto, lo evito');
-  afterReport();
-}
+
 function afterReport() {
   if (S.route && S.from && S.to) computeRoute(); else draw();
 }
@@ -1469,6 +1528,18 @@ function openPanel(kind) {
         <input type="range" id="warn" min="50" max="400" step="10" value="${S.prefs.warnM}">
       </div>
 
+      <h3>Mentre navighi</h3>
+      <div class="card">
+        <div class="row"><div class="grow"><label for="nz">Quanto vedi avanti</label>
+          <div class="sub">circa <span id="nzV" class="num">${Math.round(H * S.prefs.navZoom)}</span> m
+            di strada sullo schermo</div></div></div>
+        <input type="range" id="nz" min="0.25" max="1.6" step="0.05" value="${S.prefs.navZoom}">
+        <div class="row"><div class="grow"><label for="rot">Gira la mappa con la direzione</label>
+          <div class="sub">La strada che hai davanti sta sempre in alto</div></div>
+          <span class="switch"><input type="checkbox" id="rot" ${S.prefs.ruota ? 'checked' : ''}><span></span></span>
+        </div>
+      </div>
+
       <h3>Legenda</h3>
       <div class="card"><div class="legend" style="font-size:13px;gap:8px 16px">
         ${[1,2,3,4,5].map(c => `<span><i style="background:var(--c${c})"></i>${esc(CLS[c].n)}</span>`).join('')}
@@ -1490,8 +1561,6 @@ function openPanel(kind) {
           <span class="switch"><input type="checkbox" id="L${k}" ${S.layers[k] ? 'checked' : ''}><span></span></span>
         </div>`).join('')}
       </div>`;
-  } else if (kind === 'queue') {
-    h = renderQueue();
   }
   p.innerHTML = h;
   if ($('pClose')) $('pClose').onclick = () => { p.hidden = true; };
@@ -1505,6 +1574,13 @@ function openPanel(kind) {
     };
     bind('spd', 'speed'); bind('h1', 'hillStart'); bind('h2', 'hillHard');
     bind('tol', 'tol'); bind('warn', 'warnM');
+    const nz = $('nz');
+    if (nz) nz.oninput = () => { S.prefs.navZoom = +nz.value; store('prefs', S.prefs);
+      const v = $('nzV'); if (v) v.textContent = Math.round(H * S.prefs.navZoom);
+      if (S.navOn) { S.view.mpp = S.prefs.navZoom; draw(); } };
+    const rot = $('rot');
+    if (rot) rot.onchange = ev => { S.prefs.ruota = ev.target.checked; store('prefs', S.prefs);
+      if (!S.prefs.ruota) spinVerso(0); else if (S.navOn) spinVerso(direzioneDiMarcia()); };
     $('avoidH').onchange = ev => { S.prefs.avoidHills = ev.target.checked;
       store('prefs', S.prefs); if (S.route) computeRoute(); };
     renderDataCard(); renderRepCard();
@@ -1533,15 +1609,22 @@ function renderDataCard() {
   const c = $('dataCard'); if (!c) return;
   const G = S.G;
   if (!G) { c.innerHTML = `<p class="hint">Rete stradale non caricata.</p>`; return; }
-  let tram = 0, cyc = 0;
+  let tram = 0, cyc = 0, spazioSi = 0, verificati = 0, vietate = 0;
   for (let e = 0; e < G.nE; e++) {
     if (G.eCls[e] === 5) tram += G.eLen[e];
     if (G.eCls[e] === 1) cyc += G.eLen[e];
+    if (G.eSp[e] === SP.SI) spazioSi += G.eLen[e];
+    if (G.eFlag[e] & F.CONFERMATO) verificati += G.eLen[e];
+    if (G.eFlag[e] & (F.AREA_VIETATA | F.SERV_PRIVATO | F.SERV_INTERNO)) vietate++;
   }
   c.innerHTML = `<div class="sub">
     ${G.nE.toLocaleString('it')} tratti · ${G.nN.toLocaleString('it')} incroci ·
     ${G.nPoi.toLocaleString('it')} punti utili<br>
-    piste ciclabili ${fmtM(cyc)} · tratti con binari in carreggiata ${fmtM(tram)}<br>
+    piste ciclabili ${fmtM(cyc)}<br>
+    rotaie da evitare ${fmtM(tram)} · rotaie con spazio a lato ${fmtM(spazioSi)}
+    (di cui ${fmtM(verificati)} verificati pedalando)<br>
+    ${vietate.toLocaleString('it')} tratti che non sono vie di passaggio
+    (cortili, parcheggi, accessi privati): evitati salvo che siano la meta<br>
     ${S.civici ? S.civici.count.toLocaleString('it') + ' numeri civici' : 'numeri civici non caricati'}
   </div>
   <div class="sub" style="margin-top:10px;line-height:1.5">
@@ -1556,108 +1639,22 @@ function renderDataCard() {
 }
 function renderRepCard() {
   const c = $('repCard'); if (!c) return;
-  const nt = Object.keys(S.reports.tram).length, nb = Object.keys(S.reports.banned).length;
-  const nl = Object.keys(S.reports.light).length, ns = Object.keys(S.reports.surface).length;
-  c.innerHTML = `<div class="sub">${nt} risposte sui binari · ${nb} tratti esclusi ·
-      ${nl} zone sui lampioni · ${ns} correzioni di fondo</div>
-    ${S.db ? '' : '<p class="hint" style="margin-top:8px">Le segnalazioni restano su questo dispositivo: ' +
-      'l&#39;archivio condiviso non è disponibile qui.</p>'}
-    ${nb ? '<div class="btn-row" style="margin-top:10px"><button class="btn" id="clrBan">Riammetti tutti i tratti esclusi</button></div>' : ''}`;
+  const nb = Object.keys(S.reports.banned).length;
+  c.innerHTML = `<div class="sub">${nb ? nb + ' tratti che hai escluso' : 'Nessun tratto escluso'}.
+      Restano su questo dispositivo.</div>
+    <p class="hint" style="margin-top:8px">Le correzioni su binari, fondo e aree da evitare
+      stanno nei dati dell&#39;app: raccontami com&#39;era la strada a fine giro e le applico.</p>
+    ${nb ? '<div class="btn-row" style="margin-top:10px"><button class="btn" id="clrBan">Riammetti tutti</button></div>' : ''}`;
   if ($('clrBan')) $('clrBan').onclick = () => {
     for (const k of Object.keys(S.reports.banned)) saveReport('banned', k, null);
     S.reports.banned = {}; renderRepCard(); draw(); toast('Tratti riammessi');
   };
 }
 
-// ===========================================================================
-// 6. DOMANDE IN CODA
-// ===========================================================================
-function enqueue(q) {
-  if (S.queue.some(x => x.id === q.id)) return;
-  S.queue.push(q); store('queue', S.queue); updateBadge();
-}
-function updateBadge() {
-  const b = $('qbadge');
-  b.textContent = S.queue.length;
-  b.hidden = S.queue.length === 0;
-}
-function renderQueue() {
-  if (!S.queue.length)
-    return `<div class="panel-h"><div><h2>Nessuna domanda</h2>
-      <p class="hint">Quando passi in tratti con i binari, o in un parco di notte,
-      metto qui le domande e te le chiedo a bici ferma.</p></div>
-      <button class="icon-btn" id="pClose" aria-label="Chiudi">✕</button></div>`;
-  let h = `<div class="panel-h"><div><h2>Domande in attesa</h2>
-      <p class="hint">Rispondi quando ti fa comodo: servono a correggere i miei dati.</p></div>
-    <button class="icon-btn" id="pClose" aria-label="Chiudi">✕</button></div>`;
-  for (const q of S.queue) {
-    h += `<div class="card"><div class="row"><div class="grow">
-      <div>${esc(q.text)}</div><div class="sub">${esc(q.sub || '')}</div></div></div>
-      <div class="btn-row" style="margin-top:10px">
-        <button class="btn" data-q="${esc(q.id)}" data-a="1">${esc(q.yes)}</button>
-        <button class="btn" data-q="${esc(q.id)}" data-a="0">${esc(q.no)}</button>
-        <button class="btn" data-q="${esc(q.id)}" data-a="skip">Non so</button>
-      </div></div>`;
-  }
-  return h;
-}
-function bindQueue() {
-  for (const btn of document.querySelectorAll('[data-q]'))
-    btn.onclick = () => {
-      const q = S.queue.find(x => x.id === btn.dataset.q); if (!q) return;
-      const a = btn.dataset.a;
-      if (a !== 'skip') answerQuestion(q, a === '1');
-      S.queue = S.queue.filter(x => x.id !== q.id);
-      store('queue', S.queue); updateBadge();
-      $('panel').innerHTML = renderQueue();
-      if ($('pClose')) $('pClose').onclick = () => { $('panel').hidden = true; };
-      bindQueue();
-      if (!S.queue.length) setTimeout(() => { $('panel').hidden = true; }, 700);
-    };
-}
-function answerQuestion(q, yes) {
-  if (q.kind === 'tram') {
-    saveReport('tram', q.key, {space: yes, ts: Date.now(), hour: new Date().getHours()});
-    toast(yes ? 'Ricordato: lì c\'è spazio' : 'Ricordato: lì è stretto');
-  } else if (q.kind === 'light') {
-    const z = S.reports.light[q.key] || {answers: []};
-    z.answers = (z.answers || []).concat([{on: yes, hour: new Date().getHours(), ts: Date.now()}]);
-    const on = z.answers.filter(x => x.on).length, off = z.answers.length - on;
-    // tre risposte concordi fissano la zona; se discordano, continuo a chiedere
-    if (on >= 3) z.verdict = true;
-    else if (off >= 3) z.verdict = false;
-    else if (z.answers.length >= 3) z.verdict = on > off ? true : off > on ? false : null;
-    saveReport('light', q.key, z);
-    toast(yes ? 'Zona illuminata' : 'Zona al buio: la eviterò di notte');
-  }
-  if (S.route) computeRoute();
-}
+// Di notte, nei parchi senza illuminazione, il percorso pesa di piu'.
 function isNight() {
   const h = new Date().getHours();
   return h >= 22 || h < 6;
-}
-// Dalle 22 in poi, nei parchi, chiedo dei lampioni (max 3 volte per zona).
-function maybeAskLight(lat, lon, fl) {
-  if (!isNight() || !(fl & F.PARK)) return;
-  const key = zoneKey(lat, lon);
-  const z = S.reports.light[key];
-  if (z && (z.verdict === true || z.verdict === false) && (z.answers || []).length >= 3) return;
-  enqueue({id: 'light:' + key, kind: 'light', key,
-           text: 'I lampioni erano accesi in questo tratto di parco?',
-           sub: 'Risposta ' + (((z && z.answers) || []).length + 1) + ' di 3 · ' +
-                new Date().toLocaleTimeString('it', {hour: '2-digit', minute: '2-digit'}),
-           yes: 'Accesi', no: 'Spenti'});
-}
-function maybeAskTram(e) {
-  const G = S.G, fl = G.eFlag[e];
-  if (!(fl & (F.TRAM_LIVE | F.TRAM_DEAD))) return;
-  const key = segKey(e);
-  if (S.reports.tram[key] && S.reports.tram[key].space !== undefined) return;
-  enqueue({id: 'tram:' + key, kind: 'tram', key,
-           text: 'In ' + (G.nameOf(G.eName[e]) || 'quel tratto') +
-                 ' c&#39;è spazio tra i binari e il marciapiede?',
-           sub: 'Serve a capire se devo evitarlo in futuro',
-           yes: 'Sì, ci passo', no: 'No, è stretto'});
 }
 
 // ===========================================================================
@@ -1674,7 +1671,7 @@ function onPos(p) {
   S.gps = {lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy,
            speed: p.coords.speed, heading: p.coords.heading, ts: Date.now()};
   if (!S.from) setFromLabel();
-  if (S.follow) { S.view.lat = S.gps.lat; S.view.lon = S.gps.lon; }
+  if (S.follow && !S.navOn) { S.view.lat = S.gps.lat; S.view.lon = S.gps.lon; }
   if (S.navOn) navTick();
   draw();
 }
@@ -1694,6 +1691,45 @@ async function requestWakeLock() {
   try { S.wakeLock = await navigator.wakeLock.request('screen'); }
   catch (e) { S.wakeLock = null; }
 }
+// La vista gira per gradi, non a scatti: un salto secco disorienta.
+let spinRaf = 0;
+function spinVerso(deg) {
+  S.bearingTarget = (deg + 360) % 360;
+  if (spinRaf) return;
+  const passo = () => {
+    spinRaf = 0;
+    const d = ((S.bearingTarget - S.view.bearing + 540) % 360) - 180;
+    if (Math.abs(d) < 0.8) { S.view.bearing = S.bearingTarget; draw(); return; }
+    S.view.bearing = (S.view.bearing + d * 0.22 + 360) % 360;
+    draw();
+    spinRaf = requestAnimationFrame(passo);
+  };
+  spinRaf = requestAnimationFrame(passo);
+}
+
+// Direzione da mettere in alto: quella in cui ti stai muovendo se il GPS la
+// sa e stai pedalando, altrimenti quella del percorso davanti a te.
+function direzioneDiMarcia() {
+  const g = S.gps;
+  if (g && g.heading != null && !isNaN(g.heading) && (g.speed == null || g.speed > 1.4))
+    return g.heading;
+  const rt = S.route;
+  if (rt && rt.pts.length > 1) {
+    const i = Math.min(rt.pts.length - 1, S.navIdx);
+    let j = i;
+    const ml = mlon(rt.pts[i][0]);
+    // guarda circa 40 m avanti: cosi' la vista anticipa la svolta
+    let acc = 0;
+    while (j < rt.pts.length - 1 && acc < 40) {
+      acc += Math.hypot((rt.pts[j+1][1] - rt.pts[j][1]) * ml,
+                        (rt.pts[j+1][0] - rt.pts[j][0]) * MLAT);
+      j++;
+    }
+    if (j > i) return bearing(rt.pts[i][0], rt.pts[i][1], rt.pts[j][0], rt.pts[j][1]) + 90;
+  }
+  return S.view.bearing;
+}
+
 function startNav() {
   if (!S.route) return;
   S.navOn = true; S.navIdx = 0; S.lastWarnedHill = -1; S.follow = true;
@@ -1701,11 +1737,17 @@ function startNav() {
   if (S.gpsState === 'off') startGps();
   else if (S.gpsState === 'denied' || S.gpsState === 'blocked') gpsNotice();
   requestWakeLock();
-  S.view.mpp = 1.1;
+  // vicino, e con il puntino in basso: davanti si vede la strada che viene
+  S.view.mpp = S.prefs.navZoom;
+  S.anchorY = 0.72;
+  if (S.gps) { S.view.lat = S.gps.lat; S.view.lon = S.gps.lon; }
+  if (S.prefs.ruota) spinVerso(direzioneDiMarcia());
   navTick(); draw();
 }
 function stopNav() {
   S.navOn = false;
+  S.anchorY = 0.5;
+  spinVerso(0);
   if (S.wakeLock) { try { S.wakeLock.release(); } catch (e) {} S.wakeLock = null; }
   showRouteSheet();
 }
@@ -1720,6 +1762,15 @@ function navTick() {
     if (d < bestD) { bestD = d; best = i; }
   }
   S.navIdx = best;
+  // la mappa segue il puntino e gira con la direzione
+  if (S.follow) {
+    S.view.lat = S.gps.lat; S.view.lon = S.gps.lon;
+    if (S.prefs.ruota) {
+      const dir = direzioneDiMarcia();
+      const scarto = Math.abs(((dir - S.bearingTarget + 540) % 360) - 180);
+      if (scarto > 6) spinVerso(dir);
+    }
+  }
   // fuori percorso: ricalcolo dopo 12 s oltre 45 m
   if (bestD > 45) {
     if (!S.offRouteSince) S.offRouteSince = Date.now();
@@ -1734,7 +1785,6 @@ function navTick() {
   for (let i = 1; i <= S.navIdx; i++)
     acc += Math.hypot((rt.pts[i][1] - rt.pts[i-1][1]) * ml, (rt.pts[i][0] - rt.pts[i-1][0]) * MLAT);
   const cur = rt.steps.find(s => acc >= s.at && acc < s.at + s.len) || rt.steps[rt.steps.length - 1];
-  if (cur) { maybeAskTram(cur.e); maybeAskLight(S.gps.lat, S.gps.lon, cur.flag); }
 
   const hill = rt.hills.find(x => x.at > acc && x.at - acc <= S.prefs.warnM);
   if (hill && S.lastWarnedHill !== hill.at) {
@@ -1788,11 +1838,9 @@ function showNavSheet(st) {
       ${st.hill.grade.toFixed(1)}% per ${fmtM(st.hill.len)}</div>`;
   h += `</div><div class="btn-row" style="margin-top:12px">
       <button class="btn" id="shStop">Fine</button>
-      ${S.queue.length ? '<button class="btn primary" id="shQ">Rispondi (' + S.queue.length + ')</button>' : ''}
     </div>`;
   openSheet(h);
-  $('shStop').onclick = () => { stopNav(); if (S.queue.length) openPanel('queue'), bindQueue(); };
-  if ($('shQ')) $('shQ').onclick = () => { openPanel('queue'); bindQueue(); };
+  $('shStop').onclick = stopNav;
 }
 
 // ===========================================================================
@@ -1899,7 +1947,7 @@ function pickOnMap(which) {
   $('shClose').onclick = () => { S.pickMode = null; closeSheet(); draw(); };
   $('pickBack').onclick = () => { S.pickMode = null; beginPick(which); draw(); };
   $('pickOk').onclick = () => {
-    const [lat, lon] = unproj(W / 2, H / 2);
+    const [lat, lon] = unproj(W / 2, H * S.anchorY);
     if (which === 'to') setTo(lat, lon);
     else { S.from = {lat, lon, name: placeName(lat, lon)}; setFromLabel();
            S.pickMode = null; closeSheet(); if (S.to) computeRoute(); else draw(); }
@@ -1908,43 +1956,14 @@ function pickOnMap(which) {
 }
 
 // ===========================================================================
-// 9. ARCHIVIO CONDIVISO (db)
+// 9. CORREZIONI LOCALI
+// Solo i tratti che scegli di non usare: restano su questo dispositivo.
+// Le correzioni sui binari e sul fondo vivono nei dati, non qui.
 // ===========================================================================
-const DOCS = {tram: 'reports/tram', light: 'reports/light',
-              banned: 'reports/banned', surface: 'reports/surface'};
-async function initDb() {
-  try {
-    const db = await window.claude?.use?.('db');
-    if (!db) return;
-    S.db = db;
-    const user = await window.claude?.use?.('user');
-    if (user) { try { S.uid = await user.id(); } catch (e) {} }
-    for (const [k, path] of Object.entries(DOCS)) {
-      try {
-        const snap = await db.doc(path).get();
-        if (snap.exists) {
-          const d = snap.data() || {};
-          S.reports[k] = d.items || {};
-        }
-      } catch (e) {}
-    }
-    draw();
-    if (S.route) computeRoute();
-  } catch (e) { /* senza archivio condiviso si lavora in locale */ }
-}
-let writeQueue = Promise.resolve();
 function saveReport(kind, key, value) {
   if (value === null) delete S.reports[kind][key];
   else S.reports[kind][key] = Object.assign(S.reports[kind][key] || {}, value);
   store('rep_' + kind, S.reports[kind]);
-  if (!S.db || !S.dbWritable) return;
-  writeQueue = writeQueue.then(async () => {
-    try {
-      await S.db.doc(DOCS[kind]).set({items: S.reports[kind], at: Date.now()});
-    } catch (e) {
-      if (e && (e.code === 'invalid_argument' || e.code === 'revoked')) S.dbWritable = false;
-    }
-  }).catch(() => {});
 }
 
 // ===========================================================================
@@ -1963,8 +1982,7 @@ function emptyState(msg) {
 async function boot() {
   S.prefs = Object.assign(S.prefs, recall('prefs', {}));
   S.layers = Object.assign(S.layers, recall('layers', {}));
-  for (const k of Object.keys(DOCS)) S.reports[k] = recall('rep_' + k, {});
-  S.queue = recall('queue', []); updateBadge();
+  for (const k of ['tram', 'light', 'banned', 'surface']) S.reports[k] = recall('rep_' + k, {});
 
   window.addEventListener('resize', resize);
   resize();
@@ -1984,17 +2002,17 @@ async function boot() {
   $('btnTo').onclick = () => beginPick('to');
   $('btnMenu').onclick = () => openPanel('menu');
   $('btnLayers').onclick = () => openPanel('layers');
-  $('btnQueue').onclick = () => { openPanel('queue'); bindQueue(); };
   $('btnLoc').onclick = () => {
     S.gpsAsked = true;
     if (S.gpsState === 'off') { startGps(); toast('Cerco la posizione'); return; }
     if (S.gps) { S.view.lat = S.gps.lat; S.view.lon = S.gps.lon; S.follow = true;
-                 S.view.mpp = Math.min(S.view.mpp, 1.6); draw(); }
+                 S.view.mpp = Math.min(S.view.mpp, S.navOn ? S.prefs.navZoom : 1.6);
+                 if (S.navOn) spinVerso(direzioneDiMarcia());
+                 draw(); toast('Vista riagganciata'); }
     else gpsNotice();
   };
   setFromLabel();
   startGps();
-  initDb();
 
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && S.navOn && !S.wakeLock) requestWakeLock();

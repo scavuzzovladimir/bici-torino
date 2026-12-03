@@ -1151,17 +1151,38 @@ class Heap {
   get size() { return this.a.length; }
 }
 
+// Un nodo e' "di passaggio" se almeno un tratto che lo tocca non e' dentro
+// un'area da non attraversare ne' una corsia privata.
+const FUORI_PASSAGGIO = () => F.AREA_VIETATA | F.SERV_PRIVATO;
+
+function nodoDiPassaggio(v) {
+  const G = S.G, A = S.adj, m = FUORI_PASSAGGIO();
+  for (let k = A.head[v]; k !== -1; k = A.next[k])
+    if (!(G.eFlag[A.edge[k]] & m)) return true;
+  return false;
+}
+
+// Agganciando la puntina al nodo piu' vicino si finiva nei viali interni dei
+// cimiteri: una puntina appena fuori dal muro entrava dentro. Ora si preferisce
+// un nodo di strada aperta anche se e' fino a 250 m piu' lontano, cosi' una
+// puntina dentro un cimitero porta al cancello invece che in mezzo alle tombe.
+// Misurato sul Cimitero Monumentale: dai punti fuori dal muro lo scarto fra i
+// due nodi sta fra 0 e 147 m, da quelli dentro fra 112 e 258 m.
+const SCARTO_AGGANCIO = 250;
+
 function nearestNode(lat, lon) {
-  const G = S.G; let best = -1, bestD = Infinity;
-  const ml = mlon(lat);
+  const G = S.G; const ml = mlon(lat);
+  let best = -1, bestD = Infinity, aperto = -1, apertoD = Infinity;
   for (let rings = 1; rings <= 6 && best < 0; rings++) {
     for (const e of edgesNear(lat, lon, rings)) {
       for (const v of [G.eA[e], G.eB[e]]) {
         const d = Math.hypot((G.nLon[v]-lon)*ml, (G.nLat[v]-lat)*MLAT);
         if (d < bestD) { bestD = d; best = v; }
+        if (d < apertoD && nodoDiPassaggio(v)) { apertoD = d; aperto = v; }
       }
     }
   }
+  if (aperto !== -1 && apertoD <= bestD + SCARTO_AGGANCIO) return aperto;
   return best;
 }
 

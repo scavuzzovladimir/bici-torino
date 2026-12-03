@@ -1,0 +1,27 @@
+{
+  "_nota": "Correzioni verificate pedalando. Prevalgono su ogni stima automatica.",
+  "tratti": [
+    {
+      "via": "Via Bologna",
+      "bbox": [45.0790, 7.6880, 45.0940, 7.7160],
+      "spazio": true,
+      "nota": "Dal Lungo Dora Firenze verso Strada di Settimo: tra le rotaie e il marciapiede ci si passa in bici. Verificato il 2026-12-02.",
+      "data": "2026-12-02"
+    },
+    {
+      "via": "Strada di Settimo",
+      "bbox": [45.0940, 7.7150, 45.0990, 7.7230],
+      "spazio": true,
+      "nota": "Primo tratto, continuazione di Via Bologna. Verificato il 2026-12-02.",
+      "data": "2026-12-02"
+    },
+    {
+      "centro": [45.0703, 7.6855],
+      "raggio_m": 350,
+      "fondo": 2,
+      "solo_se": 4,
+      "nota": "Il pave' intorno a Piazza Castello e' liscio e si pedala senza problemi. Verificato il 2026-12-02.",
+      "data": "2026-12-02"
+    }
+  ]
+}

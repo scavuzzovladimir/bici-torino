@@ -1134,13 +1134,21 @@ function edgeCost(e, dir, prof) {
   // Contromano. L'utente ha detto che i sensi unici in bici non sono un
   // problema, e infatti non sono vietati: ma trattarli come gratuiti mandava
   // il percorso su 284 m di controviale contromano a Piazza Sofia. Quindi
-  // costano: poco in una via di quartiere, molto su una strada di scorrimento,
-  // dove il controviale sbagliato e' quello dalla parte opposta della marcia.
+  // costano: poco in una via di quartiere, dove in bici ci si passa davvero,
+  // tantissimo su una strada di scorrimento o con le rotaie, dove significa
+  // andare incontro al traffico.
+  // Misurato su dieci percorsi per Torino, 60 km in tutto. Partivamo da 13,7 km
+  // contromano (22,7%). Con questi pesi scende a 51 m, zero sui corsi, e il
+  // campione non si allunga (60,07 -> 60,00 km, 294 min in entrambi i casi).
+  // I controviali dei corsi in OpenStreetMap sono spesso "residential", quindi
+  // non contano come strada di scorrimento: per questo anche la via minore
+  // deve costare, altrimenti restavano 207 m contromano su un controviale di
+  // Corso Principe Oddone.
   const controsenso = (fl & F.ONEWAY_FW) ? dir < 0 : (fl & F.ONEWAY_BW) ? dir > 0 : false;
   if (controsenso) {
     const grosso = (fl & F.MAIN_ROAD) || (fl & (F.TRAM_LIVE | F.TRAM_DEAD));
-    risk += grosso ? 1.5 : 0.3;
-    tContro = grosso ? 1.6 : 0.35;      // frazione di tempo in piu'
+    risk += grosso ? 4.0 : 1.5;
+    tContro = grosso ? 4.0 : 1.5;       // frazione di tempo in piu'
   }
   if (fl & F.AREA_VIETATA) risk += 60;
   if (fl & F.ACCESSO_PRIV) risk += 14;

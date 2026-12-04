@@ -166,17 +166,40 @@ const server = http.createServer((req, res) => {
     S.to = {lat: 45.0877349, lon: 7.6683351, name: 'Salita Garove 24'};
     computeRoute();
     const rt = S.route;
-    let m = 0, sofia = 0;
+    let m = 0, sofia = 0, sofiaRotaie = 0;
     for (let i = 0; i < rt.edges.length; i++) {
       const e = rt.edges[i], fl = G.eFlag[e], avanti = rt.nodes[i] === G.eA[e];
       const no = (fl & F.ONEWAY_FW) ? !avanti : (fl & F.ONEWAY_BW) ? avanti : false;
       if (no) { m += G.eLen[e];
         if (G.nameOf(G.eName[e]) === 'Piazza Sofia') sofia += G.eLen[e]; }
+      if (G.nameOf(G.eName[e]) === 'Piazza Sofia' && (fl & (F.TRAM_LIVE | F.TRAM_DEAD)))
+        sofiaRotaie += G.eLen[e];
     }
-    return {m: Math.round(m), sofia: Math.round(sofia), dist: Math.round(rt.dist)};
+    // il controviale di destra: lato nord-ovest rispetto all'asse della piazza
+    let destraArchi = 0, destraConRotaie = 0;
+    const ASSE = Math.PI / 4, cx = 45.094555, cy = 7.71641;
+    for (let e = 0; e < G.nE; e++) {
+      if (G.nameOf(G.eName[e]) !== 'Piazza Sofia') continue;
+      const o = G.ePts[e], k = G.ePtN[e];
+      const la = G.pLat[o + (k >> 1)], lo = G.pLon[o + (k >> 1)];
+      const x = (lo - cy) * 78700, y = (la - cx) * 111132;
+      const perp = -x * Math.sin(ASSE) + y * Math.cos(ASSE);
+      if (perp < 25) continue;                 // non e' il lato di destra
+      destraArchi++;
+      if (G.eFlag[e] & (F.TRAM_LIVE | F.TRAM_DEAD)) destraConRotaie++;
+    }
+    return {m: Math.round(m), sofia: Math.round(sofia), sofiaRotaie: Math.round(sofiaRotaie),
+            dist: Math.round(rt.dist), destraArchi, destraConRotaie,
+            destraPulita: destraArchi > 4 && destraConRotaie === 0};
   });
   check(contro.m < 60, 'il percorso non va contromano', contro.m + ' m su ' + contro.dist);
   check(contro.sofia === 0, 'a Piazza Sofia prende il controviale giusto', contro.sofia + ' m contromano');
+  // Vladimir ha confermato il 2026-12-04 che il controviale di destra della
+  // piazza e' pulito: nessuna rotaia per tutta la lunghezza.
+  check(contro.sofiaRotaie === 0, 'a Piazza Sofia il percorso non tocca rotaie',
+        contro.sofiaRotaie + ' m accanto a rotaie');
+  check(contro.destraPulita, 'il controviale di destra e\' senza rotaie nei dati',
+        contro.destraConRotaie + ' archi con rotaie su ' + contro.destraArchi);
 
   const real = errors.filter(e => !/fonts\.googleapis|ERR_|Failed to load/.test(e));
   check(real.length === 0, 'nessun errore di script', real.slice(0, 2).join(' | '));

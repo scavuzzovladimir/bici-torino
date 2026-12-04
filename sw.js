@@ -1,7 +1,7 @@
 // Tiene l'app e i suoi dati sul telefono, cosi' funziona anche senza campo.
 // I file dei dati non cambiano mai: si servono dalla cache senza chiedere.
 // La pagina invece si prova prima dalla rete, per ricevere gli aggiornamenti.
-const CACHE = 'bici-torino-v3';
+const CACHE = 'bici-torino-v4';
 const FILES = ['./', './index.html', './manifest.json', './icon.svg',
                './dem.b64.txt', './grafo.b64.txt', './civici.b64.txt'];
 

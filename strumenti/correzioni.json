@@ -2,21 +2,46 @@
   "_nota": "Correzioni verificate pedalando. Prevalgono su ogni stima automatica.",
   "tratti": [
     {
+      "via": "Piazza Sofia",
+      "bbox": [
+        45.093,
+        7.714,
+        45.096,
+        7.7185
+      ],
+      "spazio": false,
+      "nota": "Controviale con le rotaie (lato sud-est, quello di sinistra andando verso Via Bologna): fra le rotaie e il marciapiede NON ci si passa. Rilevato il 2026-12-03.",
+      "data": "2026-12-03"
+    },
+    {
       "via": "Via Bologna",
-      "bbox": [45.0790, 7.6880, 45.0940, 7.7160],
+      "bbox": [
+        45.079,
+        7.688,
+        45.094,
+        7.716
+      ],
       "spazio": true,
       "nota": "Dal Lungo Dora Firenze verso Strada di Settimo: tra le rotaie e il marciapiede ci si passa in bici. Verificato il 2026-12-02.",
       "data": "2026-12-02"
     },
     {
       "via": "Strada di Settimo",
-      "bbox": [45.0940, 7.7150, 45.0990, 7.7230],
+      "bbox": [
+        45.094,
+        7.715,
+        45.099,
+        7.723
+      ],
       "spazio": true,
       "nota": "Primo tratto, continuazione di Via Bologna. Verificato il 2026-12-02.",
       "data": "2026-12-02"
     },
     {
-      "centro": [45.0703, 7.6855],
+      "centro": [
+        45.0703,
+        7.6855
+      ],
       "raggio_m": 350,
       "fondo": 2,
       "solo_se": 4,

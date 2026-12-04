@@ -291,6 +291,12 @@ const S = {
   wakeLock: null,
   route: null, routeAlt: null,
   navOn: false, navIdx: 0, lastWarnedHill: -1, offRouteSince: 0,
+  fuoriRotta: 0,            // metri fuori dal percorso, 0 se in rotta
+  riaggancia: 0,            // quando rimettere la vista sul puntino dopo un tocco
+  agganciato: false,        // il puntino ha raggiunto il percorso almeno una volta
+  puntoAvvio: null,         // da dove e' partito il percorso attuale
+  ultimoRicalcolo: 0,       // per non ricalcolare a raffica
+  gpsScartati: 0,           // letture GPS buttate perche' implausibili
   sel: null,               // arco selezionato
   layers: {signals: true, poi: true, rails: true, names: true, shade: true},
   prefs: {speed: 13, hillStart: 5, hillHard: 8, avoidHills: false, warnM: 150, tol: 10,
@@ -1037,6 +1043,9 @@ cv.addEventListener('pointermove', ev => {
     S.view.lon -= dx * S.view.mpp / mlon(S.view.lat);
     S.view.lat += dy * S.view.mpp / MLAT;
     S.follow = false;
+    // Pedalando basta sfiorare lo schermo per staccare la vista dal puntino.
+    // Durante la navigazione si riagganciata da sola dopo qualche secondo.
+    if (S.navOn) S.riaggancia = Date.now() + 8000;
     draw();
   } else if (pointers.size === 2) {
     const p = [...pointers.values()];
@@ -1107,15 +1116,14 @@ function edgeCost(e, dir, prof) {
   const key = segKey(e);
   if (S.reports.banned[key]) return Infinity;
   const fl = G.eFlag[e];
-  // I sensi unici non limitano il percorso: in bici non sono un problema vero
-  // (indicazione dell'utente), quindi i flag ONEWAY servono solo da informazione.
   const len = Math.max(1, G.eLen[e]);
   const a = dir > 0 ? G.eA[e] : G.eB[e], b = dir > 0 ? G.eB[e] : G.eA[e];
   const dz = G.nEle[b] - G.nEle[a];
   const grade = clamp(dz / len, -0.25, 0.25);
   const cls = G.eCls[e];
-  const t = len / speedOn(cls, grade);
+  let t = len / speedOn(cls, grade);
   let risk = CLS[cls].risk;
+  let tContro = 0;
   if (fl & F.MAIN_ROAD) risk += 0.25;
   if (fl & F.SIDEWALK) risk += 0.12;
   if (fl & F.PEDESTRIAN) risk += 0.08;
@@ -1123,6 +1131,17 @@ function edgeCost(e, dir, prof) {
   if (fl & F.CYCLE_TRACK) risk = Math.max(0, risk - 0.08);
   // Non sono strade di passaggio: viali di cimiteri, cortili, corsie di
   // parcheggio, accessi privati. Restano percorribili solo se sono la meta.
+  // Contromano. L'utente ha detto che i sensi unici in bici non sono un
+  // problema, e infatti non sono vietati: ma trattarli come gratuiti mandava
+  // il percorso su 284 m di controviale contromano a Piazza Sofia. Quindi
+  // costano: poco in una via di quartiere, molto su una strada di scorrimento,
+  // dove il controviale sbagliato e' quello dalla parte opposta della marcia.
+  const controsenso = (fl & F.ONEWAY_FW) ? dir < 0 : (fl & F.ONEWAY_BW) ? dir > 0 : false;
+  if (controsenso) {
+    const grosso = (fl & F.MAIN_ROAD) || (fl & (F.TRAM_LIVE | F.TRAM_DEAD));
+    risk += grosso ? 1.5 : 0.3;
+    tContro = grosso ? 1.6 : 0.35;      // frazione di tempo in piu'
+  }
   if (fl & F.AREA_VIETATA) risk += 60;
   if (fl & F.ACCESSO_PRIV) risk += 14;
   if (fl & F.SERV_PRIVATO) risk += 9;
@@ -1133,7 +1152,9 @@ function edgeCost(e, dir, prof) {
     if (lz && lz.verdict === false) risk += 1.0;
     else if (fl & F.LIT_NO) risk += 0.6;
   }
-  return t * (1 + prof.wSafe * risk) + prof.wHill * Math.max(0, dz);
+  // il tempo in piu' del contromano vale per tutti i profili, anche per il
+  // piu' veloce, che al rischio da' peso quasi nullo
+  return t * (1 + tContro) * (1 + prof.wSafe * risk) + prof.wHill * Math.max(0, dz);
 }
 
 class Heap {
@@ -1260,16 +1281,18 @@ const PROF = {
   flat:  {wSafe: 0.80, wHill: 4.0},
 };
 
-function computeRoute() {
-  if (!S.G) return;
-  const from = S.from || (S.gps ? {lat: S.gps.lat, lon: S.gps.lon, name: 'posizione'} : null);
-  if (!from || !S.to) { toast('Serve un punto di partenza e uno di arrivo'); return; }
-  const a = nearestNode(from.lat, from.lon), b = nearestNode(S.to.lat, S.to.lon);
-  if (a < 0 || b < 0) { toast('Nessuna strada vicino a quel punto'); return; }
-  if (a === b) { toast('Partenza e arrivo sono sulla stessa strada'); return; }
+// La scelta del percorso non tocca ne' la vista ne' i fogli: serve sia al
+// calcolo normale sia al ricalcolo mentre si pedala, che la vista non la
+// deve toccare affatto.
+function scegliPercorso(from, to, zitto) {
+  if (!S.G) return null;
+  if (!from || !to) { if (!zitto) toast('Serve un punto di partenza e uno di arrivo'); return null; }
+  const a = nearestNode(from.lat, from.lon), b = nearestNode(to.lat, to.lon);
+  if (a < 0 || b < 0) { if (!zitto) toast('Nessuna strada vicino a quel punto'); return null; }
+  if (a === b) { if (!zitto) toast('Partenza e arrivo sono sulla stessa strada'); return null; }
 
   const fast = dijkstra(a, b, PROF.fast);
-  if (!fast) { toast('Nessun percorso trovato'); return; }
+  if (!fast) { if (!zitto) toast('Nessun percorso trovato'); return null; }
   const safe = dijkstra(a, b, S.prefs.avoidHills ? PROF.flat : PROF.safe);
 
   // Regola dell'utente: sotto il +10% di tempo si prende il percorso più sicuro;
@@ -1291,11 +1314,39 @@ function computeRoute() {
             Math.round((ratio - 1) * 100) + '% in più';
     }
   }
-  S.route = chosen; S.routeAlt = alt; S.routeWhy = why;
-  S.routeFast = fast; S.routeSafe = safe;
-  fitRoute(chosen);
+  return {chosen, alt, why, fast, safe};
+}
+
+function computeRoute() {
+  const from = S.from || (S.gps ? {lat: S.gps.lat, lon: S.gps.lon, name: 'posizione'} : null);
+  const r = scegliPercorso(from, S.to);
+  if (!r) return;
+  S.route = r.chosen; S.routeAlt = r.alt; S.routeWhy = r.why;
+  S.routeFast = r.fast; S.routeSafe = r.safe;
+  fitRoute(r.chosen);
   showRouteSheet();
   draw();
+}
+
+// Ricalcolo mentre si pedala. Prima chiamava computeRoute, che inquadra tutto
+// il percorso e rimette il foglio con il pulsante Avvia: la mappa saltava
+// altrove e la navigazione si interrompeva. Qui la vista non si muove, il
+// puntino resta inseguito e la navigazione continua.
+function ricalcolaInMarcia() {
+  if (!S.gps || !S.to) return false;
+  const r = scegliPercorso({lat: S.gps.lat, lon: S.gps.lon, name: 'posizione'}, S.to, true);
+  if (!r) { toast('Non riesco a ricalcolare da qui: continuo col percorso di prima', 4000); return false; }
+  S.route = r.chosen; S.routeAlt = r.alt; S.routeWhy = r.why;
+  S.routeFast = r.fast; S.routeSafe = r.safe;
+  S.navIdx = 0; S.lastWarnedHill = -1;
+  S.follow = true;
+  S.ultimoRicalcolo = Date.now();
+  // Il percorso nuovo parte dalla strada piu' vicina, che puo' essere a
+  // qualche decina di metri: finche' non ci sei arrivato non sei "fuori
+  // percorso", altrimenti ricalcolerebbe a ciclo.
+  S.agganciato = false;
+  S.puntoAvvio = {lat: S.gps.lat, lon: S.gps.lon};
+  return true;
 }
 function fitRoute(rt) {
   let s = 90, n = -90, w = 190, e = -190;
@@ -1687,10 +1738,35 @@ function startGps() {
   S.watchId = navigator.geolocation.watchPosition(onPos, onPosErr,
     {enableHighAccuracy: true, maximumAge: 2000, timeout: 20000});
 }
+// Una lettura GPS puo' arrivare sballata (triangolazione sulle antenne, galleria,
+// palazzi): prima bastava una lettura cosi' per spostare la mappa a chilometri
+// di distanza. Qui le letture impossibili si buttano, ma non per sempre: se
+// insistono vuol dire che ci siamo spostati davvero.
+const ACC_MAX = 120;        // metri di incertezza oltre i quali la lettura e' un indizio, non una posizione
+const VEL_MAX = 25;         // m/s: 90 km/h, in bici non succede
+function gpsPlausibile(c, ora) {
+  const v = S.gps;
+  if (!v) return true;
+  const dt = (ora - v.ts) / 1000;
+  if (dt <= 0) return true;
+  const d = Math.hypot((c.longitude - v.lon) * mlon(v.lat), (c.latitude - v.lat) * MLAT);
+  if (d / dt > VEL_MAX && d > 80) return false;
+  // molto imprecisa e lontana da dove eravamo: non la uso per muovere la vista
+  if (c.accuracy > ACC_MAX && d > c.accuracy) return false;
+  return true;
+}
+
 function onPos(p) {
   S.gpsState = 'on';
+  const ora = Date.now();
+  if (!gpsPlausibile(p.coords, ora)) {
+    S.gpsScartati++;
+    // tre letture strane di fila: allora il salto e' vero, la accetto
+    if (S.gpsScartati < 3) { draw(); return; }
+  }
+  S.gpsScartati = 0;
   S.gps = {lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy,
-           speed: p.coords.speed, heading: p.coords.heading, ts: Date.now()};
+           speed: p.coords.speed, heading: p.coords.heading, ts: ora};
   if (!S.from) setFromLabel();
   if (S.follow && !S.navOn) { S.view.lat = S.gps.lat; S.view.lon = S.gps.lon; }
   if (S.navOn) navTick();
@@ -1754,6 +1830,9 @@ function direzioneDiMarcia() {
 function startNav() {
   if (!S.route) return;
   S.navOn = true; S.navIdx = 0; S.lastWarnedHill = -1; S.follow = true;
+  S.fuoriRotta = 0; S.riaggancia = 0; S.ultimoRicalcolo = 0;
+  S.agganciato = false;
+  S.puntoAvvio = S.gps ? {lat: S.gps.lat, lon: S.gps.lon} : null;
   S.gpsAsked = true;
   if (S.gpsState === 'off') startGps();
   else if (S.gpsState === 'denied' || S.gpsState === 'blocked') gpsNotice();
@@ -1767,6 +1846,7 @@ function startNav() {
 }
 function stopNav() {
   S.navOn = false;
+  S.fuoriRotta = 0; S.riaggancia = 0;
   S.anchorY = 0.5;
   spinVerso(0);
   if (S.wakeLock) { try { S.wakeLock.release(); } catch (e) {} S.wakeLock = null; }
@@ -1783,6 +1863,11 @@ function navTick() {
     if (d < bestD) { bestD = d; best = i; }
   }
   S.navIdx = best;
+  // dopo un tocco sulla mappa la vista torna sul puntino da sola
+  if (!S.follow && S.riaggancia && Date.now() > S.riaggancia) {
+    S.follow = true; S.riaggancia = 0;
+    S.view.mpp = Math.min(S.view.mpp, S.prefs.navZoom);
+  }
   // la mappa segue il puntino e gira con la direzione
   if (S.follow) {
     S.view.lat = S.gps.lat; S.view.lon = S.gps.lon;
@@ -1792,14 +1877,32 @@ function navTick() {
       if (scarto > 6) spinVerso(dir);
     }
   }
-  // fuori percorso: ricalcolo dopo 12 s oltre 45 m
-  if (bestD > 45) {
+  // Fuori percorso. La soglia tiene conto dell'incertezza del GPS: con una
+  // lettura a +/- 60 m non si puo' dire che sei fuori strada.
+  const soglia = Math.max(45, Math.min(120, (S.gps.acc || 20) * 1.5));
+  if (bestD <= soglia) S.agganciato = true;
+  // Appena partiti o appena ricalcolato: se il percorso comincia lontano da
+  // dove sei (cortile, parco, strada privata) non sei fuori rotta, ci devi
+  // ancora arrivare. Vale finche' non ti sei allontanato dal punto di avvio.
+  let daAgganciare = false;
+  if (!S.agganciato && S.puntoAvvio) {
+    const via = Math.hypot((S.gps.lon - S.puntoAvvio.lon) * ml,
+                           (S.gps.lat - S.puntoAvvio.lat) * MLAT);
+    daAgganciare = via < 200;
+  }
+  if (bestD > soglia && !daAgganciare) {
+    S.fuoriRotta = Math.round(bestD);
     if (!S.offRouteSince) S.offRouteSince = Date.now();
-    else if (Date.now() - S.offRouteSince > 12000) {
-      S.offRouteSince = 0; toast('Fuori percorso: ricalcolo');
-      S.from = null; computeRoute(); return;
+    else if (Date.now() - S.offRouteSince > 12000 &&
+             Date.now() - S.ultimoRicalcolo > 20000) {
+      S.offRouteSince = 0;
+      if (ricalcolaInMarcia()) {
+        toast('Fuori percorso: ricalcolato da qui', 3000);
+        S.fuoriRotta = 0;
+        navTick(); return;
+      }
     }
-  } else S.offRouteSince = 0;
+  } else if (bestD <= soglia) { S.offRouteSince = 0; S.fuoriRotta = 0; }
 
   // distanza percorsa, tratto corrente, salita in arrivo
   let acc = 0;
@@ -1851,17 +1954,24 @@ function showNavSheet(st) {
       <div class="stat"><b>${fmtT(rem)}</b><span>stimati</span></div>
       <div class="stat"><b>${st.cur ? esc(CLS[st.cur.cls].n) : '—'}</b><span>fondo attuale</span></div>
     </div>`;
+  if (S.fuoriRotta)
+    h += `<div class="alert"><b>Fuori percorso di ${fmtM(S.fuoriRotta)}</b>
+      Se non rientri, fra poco ricalcolo da dove sei.</div>`;
   if (st.cur && st.cur.cls === 5)
     h += `<div class="alert bad"><b>Binari nella carreggiata</b>
-      Attento all&#39;attraversamento obliquo. Poi ti chiedo se c&#39;era spazio.</div>`;
+      Attento all&#39;attraversamento obliquo.</div>`;
   if (st.hill)
     h += `<div class="alert"><b>Salita tra ${fmtM(st.hill.at - st.acc)}</b>
       ${st.hill.grade.toFixed(1)}% per ${fmtM(st.hill.len)}</div>`;
   h += `</div><div class="btn-row" style="margin-top:12px">
+      <button class="btn" id="shRicalc">Ricalcola</button>
       <button class="btn" id="shStop">Fine</button>
     </div>`;
   openSheet(h);
   $('shStop').onclick = stopNav;
+  $('shRicalc').onclick = () => {
+    if (ricalcolaInMarcia()) { toast('Ricalcolato da qui', 2500); navTick(); draw(); }
+  };
 }
 
 // ===========================================================================

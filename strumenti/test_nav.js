@@ -1,0 +1,187 @@
+// Simula un giro col GPS finto: la mappa deve inseguire il puntino, il
+// ricalcolo fuori rotta non deve ne' spostare la vista altrove ne' far
+// uscire dalla navigazione. Nasce da un giro vero: la vista si "resettava".
+const { chromium } = require('playwright');
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const DIR = __dirname, PORT = 8751;
+
+function wrap(b) {
+  return `<!doctype html><html><head><meta charset="utf8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>:root{color-scheme:light}body{margin:0;font:14px system-ui,sans-serif}
+[hidden]{display:none!important}</style></head><body>${b}</body></html>`;
+}
+const server = http.createServer((req, res) => {
+  let p = req.url.split('?')[0].replace(/^\//, '') || 'index.html';
+  if (p === 'index.html') {
+    res.writeHead(200, {'Content-Type': 'text/html;charset=utf-8'});
+    return res.end(wrap(fs.readFileSync(path.join(DIR, 'index.html'), 'utf8')));
+  }
+  const f = path.join(DIR, p);
+  if (!fs.existsSync(f)) { res.writeHead(404); return res.end('no'); }
+  res.writeHead(200, {'Content-Type': 'text/plain;charset=utf-8'});
+  res.end(fs.readFileSync(f));
+});
+
+(async () => {
+  await new Promise(r => server.listen(PORT, r));
+  const browser = await chromium.launch();
+  const page = await (await browser.newContext({viewport: {width: 390, height: 844}})).newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(String(e)));
+  await page.goto(`http://127.0.0.1:${PORT}/`, {waitUntil: 'load'});
+  await page.waitForFunction(() => typeof S !== 'undefined' && S.G, null, {timeout: 90000});
+
+  let fails = 0;
+  const check = (c, m, x) => { console.log((c ? 'ok       ' : 'FALLITO  ') + m + (x ? '  [' + x + ']' : '')); if (!c) fails++; };
+
+  // GPS finto: al posto di watchPosition, una funzione che chiamo io
+  await page.evaluate(() => {
+    // dtSec: quanti secondi sono passati dalla lettura precedente. Serve perche'
+    // l'app scarta i salti impossibili: camminando sul percorso a tappe larghe
+    // bisogna dire che il tempo e' passato davvero.
+    window.__finto = (lat, lon, acc, speed, dtSec) => {
+      if (S.gps) S.gps.ts = Date.now() - (dtSec == null ? 20 : dtSec) * 1000;
+      onPos({coords: {latitude: lat, longitude: lon, accuracy: acc == null ? 8 : acc,
+                      speed: speed == null ? 4 : speed, heading: null}});
+    };
+    S.gpsState = 'on';
+  });
+
+  // percorso vero: Piazza Castello -> Parco del Valentino
+  const r0 = await page.evaluate(() => {
+    S.from = {lat: 45.0703, lon: 7.6855};
+    S.to = {lat: 45.0540, lon: 7.6870, name: 'Valentino'};
+    computeRoute();
+    return S.route ? {n: S.route.pts.length, dist: Math.round(S.route.dist)} : null;
+  });
+  check(!!r0, 'percorso di prova calcolato', r0 && (r0.dist / 1000).toFixed(2) + ' km');
+
+  await page.evaluate(() => { startNav(); });
+
+  // 1. la vista insegue il puntino lungo il percorso
+  const seg = await page.evaluate(() => {
+    const out = [];
+    const pts = S.route.pts;
+    for (let i = 0; i < pts.length; i += Math.ceil(pts.length / 12)) {
+      window.__finto(pts[i][0], pts[i][1]);
+      out.push({
+        dLat: Math.abs(S.view.lat - pts[i][0]) * 111132,
+        dLon: Math.abs(S.view.lon - pts[i][1]) * 78700,
+        navOn: S.navOn, follow: S.follow, mpp: +S.view.mpp.toFixed(2),
+        idx: S.navIdx,
+      });
+    }
+    return out;
+  });
+  const lontano = seg.filter(x => x.dLat > 5 || x.dLon > 5).length;
+  check(lontano === 0, 'la vista resta sul puntino lungo tutto il percorso', `${seg.length} tappe, ${lontano} fuori`);
+  check(seg.every(x => x.navOn), 'la navigazione non si interrompe');
+  check(seg.every(x => x.mpp <= 0.6), 'lo zoom resta quello di navigazione', 'max ' + Math.max(...seg.map(x => x.mpp)));
+  check(seg[seg.length - 1].idx > seg[0].idx, 'avanza lungo il percorso', `da ${seg[0].idx} a ${seg[seg.length-1].idx}`);
+
+  // 2. fuori rotta: 300 m di lato, poi il tempo passa -> ricalcolo
+  const fuori = await page.evaluate(async () => {
+    const p = S.route.pts[Math.floor(S.route.pts.length / 3)];
+    const lat = p[0] + 0.0027, lon = p[1] + 0.0027;   // ~300 m di lato
+    const primaId = S.route;
+    S.gpsScartati = 0;
+    // 300 s: un salto del genere e' plausibile solo se e' passato molto tempo
+    window.__finto(lat, lon, 8, 4, 300);
+    S.navIdx = Math.floor(S.route.pts.length / 3);   // come se fossimo arrivati li'
+    window.__finto(lat, lon, 8, 4, 5);
+    const subito = {fuoriRotta: S.fuoriRotta, navOn: S.navOn, stessoPercorso: S.route === primaId};
+    // finge che siano passati 13 s fuori rotta
+    S.offRouteSince = Date.now() - 13000;
+    window.__finto(lat + 0.00001, lon, 8, 4, 5);
+    return {subito, dopo: {
+      navOn: S.navOn, follow: S.follow, mpp: +S.view.mpp.toFixed(2),
+      nuovoPercorso: S.route !== primaId,
+      dLat: Math.abs(S.view.lat - lat) * 111132,
+      dLon: Math.abs(S.view.lon - lon) * 78700,
+      foglio: document.getElementById('sheet').innerHTML.includes('Avvia'),
+      fuoriRotta: S.fuoriRotta,
+      distanzaDaRotta: (() => {
+        const ml = mlon(S.gps.lat); let m = Infinity;
+        for (const q of S.route.pts)
+          m = Math.min(m, Math.hypot((q[1]-S.gps.lon)*ml, (q[0]-S.gps.lat)*MLAT));
+        return Math.round(m);
+      })(),
+      soglia: Math.round(Math.max(45, Math.min(120, (S.gps.acc || 20) * 1.5))),
+    }};
+  });
+  check(fuori.subito.fuoriRotta > 100, 'si accorge di essere fuori rotta', fuori.subito.fuoriRotta + ' m');
+  check(fuori.dopo.nuovoPercorso, 'dopo 12 s ricalcola il percorso');
+  check(fuori.dopo.navOn, 'la navigazione resta attiva dopo il ricalcolo');
+  check(fuori.dopo.follow, 'continua a inseguire il puntino dopo il ricalcolo');
+  check(fuori.dopo.dLat < 3 && fuori.dopo.dLon < 3, 'la vista non salta altrove',
+        `${Math.round(fuori.dopo.dLat)} m, ${Math.round(fuori.dopo.dLon)} m`);
+  check(fuori.dopo.mpp <= 0.6, 'lo zoom non si allarga sul percorso intero', fuori.dopo.mpp);
+  check(!fuori.dopo.foglio, 'non ricompare il pulsante Avvia');
+  console.log(`         (dopo il ricalcolo: ${fuori.dopo.distanzaDaRotta} m dal percorso nuovo, soglia ${fuori.dopo.soglia} m)`);
+  check(fuori.dopo.fuoriRotta === 0, 'torna in rotta sul percorso nuovo');
+
+  // 3. una lettura GPS impossibile non sposta la vista
+  const salto = await page.evaluate(() => {
+    const prima = {lat: S.view.lat, lon: S.view.lon};
+    S.gpsScartati = 0;
+    window.__finto(45.2000, 7.9000, 1500, 0, 1);  // 15 km in un secondo, molto imprecisa
+    const dopo = {lat: S.view.lat, lon: S.view.lon};
+    return Math.round(Math.hypot((dopo.lon - prima.lon) * 78700, (dopo.lat - prima.lat) * 111132));
+  });
+  check(salto < 50, 'una lettura GPS impossibile viene scartata', salto + ' m di spostamento');
+
+  // ...ma se insiste, la accetta
+  const insiste = await page.evaluate(() => {
+    for (let i = 0; i < 3; i++) window.__finto(45.1000, 7.7200, 20, 0, 1);
+    return Math.round(Math.hypot((S.view.lon - 7.7200) * 78700, (S.view.lat - 45.1000) * 111132));
+  });
+  check(insiste < 50, 'se il salto si ripete, la posizione nuova viene accettata', insiste + ' m');
+
+  // 4. un tocco sulla mappa stacca la vista, che si riaggancia da sola
+  const tocco = await page.evaluate(() => {
+    S.follow = false; S.riaggancia = Date.now() - 1;   // come dopo un tocco, 8 s dopo
+    S.gpsScartati = 0;
+    const p = S.route.pts[2];
+    window.__finto(p[0], p[1], 8, 4, 600);
+    return {follow: S.follow, dLat: Math.abs(S.view.lat - p[0]) * 111132,
+            scartati: S.gpsScartati};
+  });
+  check(tocco.follow && tocco.dLat < 5, 'dopo un tocco la vista si riaggancia da sola',
+        `follow ${tocco.follow}, ${Math.round(tocco.dLat)} m`);
+
+  // 5. il pulsante Ricalcola esiste durante la navigazione
+  const bottone = await page.evaluate(() => !!document.getElementById('shRicalc'));
+  check(bottone, 'c\'e\' il pulsante Ricalcola nel foglio di navigazione');
+
+  // 6. contromano: consentito, ma non gratis. Da Strada di Settimo 7 a
+  //    Salita Garove 24 il percorso passava 599 m contromano, 284 dei quali
+  //    sul controviale sbagliato di Piazza Sofia.
+  const contro = await page.evaluate(() => {
+    const G = S.G;
+    S.navOn = false;
+    S.from = {lat: 45.0960518, lon: 7.7181499, name: 'Strada di Settimo 7'};
+    S.to = {lat: 45.0877349, lon: 7.6683351, name: 'Salita Garove 24'};
+    computeRoute();
+    const rt = S.route;
+    let m = 0, sofia = 0;
+    for (let i = 0; i < rt.edges.length; i++) {
+      const e = rt.edges[i], fl = G.eFlag[e], avanti = rt.nodes[i] === G.eA[e];
+      const no = (fl & F.ONEWAY_FW) ? !avanti : (fl & F.ONEWAY_BW) ? avanti : false;
+      if (no) { m += G.eLen[e];
+        if (G.nameOf(G.eName[e]) === 'Piazza Sofia') sofia += G.eLen[e]; }
+    }
+    return {m: Math.round(m), sofia: Math.round(sofia), dist: Math.round(rt.dist)};
+  });
+  check(contro.m < 60, 'il percorso non va contromano', contro.m + ' m su ' + contro.dist);
+  check(contro.sofia === 0, 'a Piazza Sofia prende il controviale giusto', contro.sofia + ' m contromano');
+
+  const real = errors.filter(e => !/fonts\.googleapis|ERR_|Failed to load/.test(e));
+  check(real.length === 0, 'nessun errore di script', real.slice(0, 2).join(' | '));
+
+  await browser.close(); server.close();
+  console.log(fails ? `\n${fails} CONTROLLI FALLITI` : '\nTUTTI I CONTROLLI OK');
+  process.exit(fails ? 1 : 0);
+})();

@@ -67,7 +67,7 @@ icon = '''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">
 </svg>'''
 open(os.path.join(OUT, 'icon.svg'), 'w', encoding='utf-8').write(icon)
 
-for f in ('dem.b64.txt', 'grafo.b64.txt', 'civici.b64.txt', 'sw.js'):
+for f in ('dem.b64.txt', 'grafo.b64.txt', 'civici.b64.txt', 'attivita.b64.txt', 'sw.js'):
     src = os.path.join(SRC, f)
     if os.path.exists(src):
         shutil.copy2(src, os.path.join(OUT, f))

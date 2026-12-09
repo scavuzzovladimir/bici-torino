@@ -293,6 +293,7 @@ const S = {
   watchId: null,
   wakeLock: null,
   route: null, routeAlt: null,
+  att: null,               // attivita' commerciali e servizi, per la ricerca
   navOn: false, navIdx: 0, lastWarnedHill: -1, offRouteSince: 0,
   fuoriRotta: 0,            // metri fuori dal percorso, 0 se in rotta
   riaggancia: 0,            // quando rimettere la vista sul puntino dopo un tocco
@@ -540,6 +541,150 @@ function splitQuery(q) {
   const m = String(q).trim().match(/^(.*?)[\s,]+(\d+[a-zA-Z]?(?:\/[a-zA-Z0-9]+)?)$/);
   if (m && m[1].trim()) return {text: m[1].trim(), num: m[2]};
   return {text: String(q).trim(), num: null};
+}
+
+// ---- attivita': locali, negozi, servizi ----
+// Ogni categoria ha l'etichetta che si legge e le parole con cui la cerchi:
+// "poste" deve trovare gli uffici postali anche se nessuno si chiama "poste",
+// "mangiare" deve trovare i ristoranti.
+const CAT_ATT = {
+  1:  {n: 'Ristorante',        s: 'ristorante ristoranti trattoria osteria pizzeria mangiare cena pranzo'},
+  2:  {n: 'Bar',               s: 'bar pub birreria aperitivo birra'},
+  3:  {n: 'Caffetteria',       s: 'caffe caffetteria colazione cappuccino'},
+  4:  {n: 'Cibo da asporto',   s: 'asporto kebab hamburger panini street food takeaway'},
+  5:  {n: 'Gelateria',         s: 'gelateria gelato gelati'},
+  6:  {n: 'Panetteria',        s: 'panetteria panificio forno pane pasticceria dolci'},
+  7:  {n: 'Alimentari',        s: 'alimentari supermercato supermercati spesa market macelleria frutta verdura drogheria'},
+  8:  {n: 'Farmacia',          s: 'farmacia farmacie medicine'},
+  9:  {n: 'Ospedale',          s: 'ospedale ospedali pronto soccorso'},
+  10: {n: 'Ambulatorio',       s: 'ambulatorio medico dottore dentista studio medico analisi'},
+  11: {n: 'Servizio sanitario',s: 'sanita poliambulatorio consultorio asl'},
+  12: {n: 'Veterinario',       s: 'veterinario veterinaria animali'},
+  13: {n: 'Banca',             s: 'banca banche sportello'},
+  14: {n: 'Bancomat',          s: 'bancomat atm prelievo contanti cambio'},
+  15: {n: 'Ufficio postale',   s: 'poste posta ufficio postale raccomandata pacco'},
+  16: {n: 'Polizia',           s: 'polizia carabinieri commissariato questura vigili'},
+  17: {n: 'Vigili del fuoco',  s: 'vigili del fuoco pompieri caserma'},
+  18: {n: 'Ufficio pubblico',  s: 'comune municipio anagrafe tribunale ufficio pubblico circoscrizione'},
+  19: {n: 'Biblioteca',        s: 'biblioteca biblioteche libri prestito'},
+  20: {n: 'Cinema',            s: 'cinema cinematografo film multisala'},
+  21: {n: 'Teatro e locali',   s: 'teatro teatri concerti live discoteca locale serata auditorium'},
+  22: {n: 'Museo',             s: 'museo musei galleria mostra esposizione'},
+  23: {n: 'Luogo da vedere',   s: 'monumento attrazione panorama belvedere statua'},
+  24: {n: 'Albergo',           s: 'albergo hotel ostello bed and breakfast pernottare dormire'},
+  25: {n: 'Luogo di culto',    s: 'chiesa chiese parrocchia duomo santuario moschea sinagoga tempio messa'},
+  26: {n: 'Scuola',            s: 'scuola scuole elementare media asilo materna nido'},
+  27: {n: 'Universita',        s: 'universita politecnico facolta ateneo campus corsi'},
+  28: {n: 'Parco',             s: 'parco parchi giardino giardini verde prato'},
+  29: {n: 'Area giochi',       s: 'giochi parco giochi bambini altalene'},
+  30: {n: 'Impianto sportivo', s: 'palestra sport campo stadio calcio tennis sportivo'},
+  31: {n: 'Piscina',           s: 'piscina piscine nuoto'},
+  32: {n: 'Servizio bici',     s: 'bici bicicletta parcheggio bici rastrelliera bike sharing noleggio bici'},
+  33: {n: 'Negozio di bici',   s: 'ciclista ciclofficina negozio bici riparazione bici meccanico bici'},
+  34: {n: 'Parcheggio',        s: 'parcheggio parcheggi posteggio auto sosta'},
+  35: {n: 'Carburante',        s: 'benzina benzinaio distributore gasolio metano ricarica colonnina'},
+  36: {n: 'Trasporti',         s: 'taxi autostazione pullman traghetto autonoleggio car sharing'},
+  37: {n: 'Cura della persona',s: 'parrucchiere barbiere estetista centro estetico ottico massaggi tatuaggi'},
+  38: {n: 'Abbigliamento',     s: 'abbigliamento vestiti scarpe negozio vestiti borse gioielleria usato'},
+  39: {n: 'Libreria e carta',  s: 'libreria cartoleria edicola giornali dischi giocattoli fotografo'},
+  40: {n: 'Ferramenta',        s: 'ferramenta fai da te utensili vernici fiorista fiori vivaio'},
+  41: {n: 'Arredamento',       s: 'arredamento mobili casalinghi cucine illuminazione tappeti'},
+  42: {n: 'Elettronica',       s: 'elettronica computer telefonia cellulari informatica'},
+  43: {n: 'Auto e moto',       s: 'officina gommista concessionaria ricambi auto moto'},
+  44: {n: 'Servizi',           s: 'lavanderia copisteria tabaccheria tabacchi agenzia viaggi animali pompe funebri'},
+  45: {n: 'Artigiano',         s: 'artigiano falegname idraulico elettricista sartoria calzolaio'},
+  46: {n: 'Ufficio',           s: 'ufficio studio agenzia assicurazione commercialista avvocato notaio'},
+  47: {n: 'Servizio pubblico', s: 'fontana toret acqua bagni pubblici fontanella riciclo'},
+  48: {n: 'Mercato e centri',  s: 'mercato mercati centro civico centro sociale sala eventi'},
+  49: {n: 'Altro',             s: ''},
+};
+// le parole di ogni categoria, normalizzate una volta sola
+const CAT_PAROLE = {};
+for (const k in CAT_ATT) {
+  CAT_PAROLE[k] = normName(CAT_ATT[k].n + ' ' + CAT_ATT[k].s).split(' ').filter(w => w.length > 2);
+}
+
+async function loadAttivita() {
+  let ab;
+  try { ab = await fetchData('attivita'); } catch (e) { return; }
+  const dv = new DataView(ab);
+  if (String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3)) !== 'BTP1') return;
+  const n = dv.getUint32(8, true), blobLen = dv.getUint32(12, true);
+  const REC = 16, o0 = 24;        // intestazione di 24 byte, record di 16
+  // Un disallineamento fra chi scrive e chi legge e' passato inosservato una
+  // volta: le categorie venivano lette dagli offset dei nomi. Meglio che si
+  // veda subito.
+  if (o0 + n * REC + blobLen !== ab.byteLength) {
+    console.error('attivita: il file non torna', {n, blobLen, atteso: o0 + n * REC + blobLen, vero: ab.byteLength});
+    return;
+  }
+  const lat = new Float32Array(n), lon = new Float32Array(n);
+  const cat = new Uint8Array(n), noff = new Uint32Array(n);
+  for (let i = 0; i < n; i++) {
+    const o = o0 + i * REC;
+    lat[i] = dv.getInt32(o, true) / 1e7;
+    lon[i] = dv.getInt32(o + 4, true) / 1e7;
+    noff[i] = dv.getUint32(o + 8, true);
+    cat[i] = dv.getUint8(o + 12);
+  }
+  const dec = new TextDecoder();
+  const blob = new Uint8Array(ab, o0 + n * REC, blobLen);
+  const cache = new Map();
+  const nomeDi = off => {
+    let v = cache.get(off);
+    if (v === undefined) {
+      let e = off; while (e < blob.length && blob[e] !== 0) e++;
+      cache.set(off, v = dec.decode(blob.subarray(off, e)));
+    }
+    return v;
+  };
+  const nomi = new Array(n), bare = new Array(n);
+  for (let i = 0; i < n; i++) { nomi[i] = nomeDi(noff[i]); bare[i] = normName(nomi[i]); }
+  S.att = {n, lat, lon, cat, nomi, bare};
+}
+
+// Cerca fra le attivita'. Due strade: il nome ("Museo Egizio") e la categoria
+// ("cinema", "poste"). Nel secondo caso contano i piu' vicini, perche' chi
+// scrive "farmacia" vuole quella dietro l'angolo.
+function cercaAttivita(q, limit = 8) {
+  const A = S.att; if (!A) return [];
+  const nq = normName(q);
+  if (nq.length < 2) return [];
+  const parole = nq.split(' ').filter(Boolean);
+  const esc2 = t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // la query e' il nome di una categoria?
+  const catChieste = [];
+  for (const k in CAT_PAROLE) {
+    const pw = CAT_PAROLE[k];
+    if (!pw.length) continue;
+    const quante = parole.filter(w => pw.some(p => p === w || (w.length > 3 && p.startsWith(w)))).length;
+    if (quante === parole.length) catChieste.push(+k);
+  }
+  const rif = S.gps || S.view;
+  const ml = mlon(rif.lat);
+  const out = [];
+  const re = new RegExp('\\b' + esc2(nq));
+  for (let i = 0; i < A.n; i++) {
+    const b = A.bare[i];
+    let sc = 0;
+    // Un nome di una sola parola che combacia con una ricerca di una sola
+    // parola e' spesso una coincidenza: "garibaldi" e' la via, non il bar che
+    // si chiama cosi'. Con due parole ("museo egizio") il nome vince.
+    const distintivo = parole.length > 1 || b.includes(' ');
+    if (b === nq) sc = distintivo ? 1000 : 820;
+    else if (re.test(b)) sc = 620;
+    else if (b.includes(nq)) sc = 330;
+    else if (parole.length > 1 && parole.every(w => b.includes(w))) sc = 300;
+    if (catChieste.includes(A.cat[i])) sc = Math.max(sc, 520);
+    if (!sc) continue;
+    const d = Math.hypot((A.lon[i] - rif.lon) * ml, (A.lat[i] - rif.lat) * MLAT);
+    // vicino conta, ma non deve schiacciare un nome esatto lontano
+    out.push({att: true, idx: i, name: A.nomi[i], cat: A.cat[i],
+              lat: A.lat[i], lon: A.lon[i], dist: d,
+              score: sc - Math.min(260, d / 60)});
+  }
+  out.sort((a, b) => b.score - a.score);
+  return out.slice(0, limit);
 }
 
 function searchPlaces(q, limit = 8) {
@@ -1712,7 +1857,8 @@ function renderDataCard() {
     (di cui ${fmtM(verificati)} verificati pedalando)<br>
     ${vietate.toLocaleString('it')} tratti che non sono vie di passaggio
     (cortili, parcheggi, accessi privati): evitati salvo che siano la meta<br>
-    ${S.civici ? S.civici.count.toLocaleString('it') + ' numeri civici' : 'numeri civici non caricati'}
+    ${S.civici ? S.civici.count.toLocaleString('it') + ' numeri civici' : 'numeri civici non caricati'}<br>
+    ${S.att ? S.att.n.toLocaleString('it') + ' posti cercabili per nome' : 'attivita non caricate'}
   </div>
   <div class="sub" style="margin-top:10px;line-height:1.5">
     <b>Da dove vengono i dati</b><br>
@@ -1721,6 +1867,7 @@ function renderDataCard() {
     Numeri civici: Comune di Torino, &ldquo;Numerazione civica geolocalizzata&rdquo;
     (<a href="https://aperto.comune.torino.it/id/dataset/numerazione-civica"
       style="color:var(--accent)">aperTO</a>), licenza CC BY 4.0, rilevazione 2019.<br>
+    Posti e attivita' (locali, negozi, cinema, uffici): OpenStreetMap, ODbL.<br>
     Quote del terreno: Terrain Tiles su AWS Open Data, risoluzione circa 100 m.
   </div>`;
 }
@@ -2090,22 +2237,39 @@ function showResults(which, q) {
   const box = $('qOut'); if (!box) return;
   const txt = (q || '').trim();
   if (txt.length < 2) {
-    box.innerHTML = `<p class="hint">Scrivi il nome di una via. Puoi aggiungere il
-      numero civico${S.civici ? '' : ' (i civici non sono ancora caricati)'}.</p>`;
+    box.innerHTML = `<p class="hint">Scrivi il nome di una via, con il numero
+      civico se lo sai${S.att ? `, oppure il nome di un posto &mdash; un locale,
+      un cinema, le poste &mdash; o che genere di posto cerchi: "farmacia",
+      "supermercato", "parco"` : ''}.${S.civici ? '' : ' I civici non sono ancora caricati.'}</p>`;
     return;
   }
-  const res = searchPlaces(txt);
+  // Vie e attivita' nello stesso elenco. Se hai scritto "via" o un numero
+  // civico stai cercando un indirizzo, e le attivita' passano in secondo
+  // piano; altrimenti si mescolano per punteggio.
+  const vie = searchPlaces(txt);
+  const {num} = splitQuery(txt);
+  const indirizzo = !!num || PREFIX.test(normName(txt));
+  const att = S.att ? cercaAttivita(txt, indirizzo ? 3 : 8) : [];
+  for (const v of vie) v.score += 40;
+  if (indirizzo) for (const a of att) a.score -= 700;
+  const res = [...vie, ...att].sort((a, b) => b.score - a.score).slice(0, 9);
   if (!res.length) {
-    box.innerHTML = `<p class="hint">Nessuna via con questo nome a Torino.
-      Controlla come e&#39; scritta, oppure scegli il punto sulla mappa.</p>`;
+    box.innerHTML = `<p class="hint">Nessuna via e nessun posto con questo nome.
+      Controlla come e&#39; scritto, oppure scegli il punto sulla mappa.</p>`;
     return;
   }
   box.innerHTML = res.map((r, i) => {
-    let sub = `${r.zona} &middot; ${fmtM(r.len)}`;
-    if (r.num) sub += r.exact ? ` &middot; civico ${esc(r.num)}`
-      : (r.civico ? ` &middot; il ${esc(r.num)} non c&#39;e&#39;, ti porto al ${esc(r.civico)}`
-      : (r.stimato ? ` &middot; civico ${esc(r.num)} <b>stimato</b>, controlla sulla mappa`
-                   : ` &middot; civico ${esc(r.num)} non trovato, ti porto sulla via`));
+    let sub;
+    if (r.att) {
+      const c = CAT_ATT[r.cat] || CAT_ATT[49];
+      sub = `${esc(c.n)} &middot; a ${fmtM(r.dist)} da qui`;
+    } else {
+      sub = `${r.zona} &middot; ${fmtM(r.len)}`;
+      if (r.num) sub += r.exact ? ` &middot; civico ${esc(r.num)}`
+        : (r.civico ? ` &middot; il ${esc(r.num)} non c&#39;e&#39;, ti porto al ${esc(r.civico)}`
+        : (r.stimato ? ` &middot; civico ${esc(r.num)} <b>stimato</b>, controlla sulla mappa`
+                     : ` &middot; civico ${esc(r.num)} non trovato, ti porto sulla via`));
+    }
     return `<button class="btn wide" data-pick="${i}"
       style="justify-content:flex-start;text-align:left;margin-bottom:6px">
       <span><span style="display:block">${esc(r.name)}</span>
@@ -2180,8 +2344,11 @@ async function boot() {
   try { await loadDem(); colorCache = {}; shadeCache = null; draw(); }
   catch (e) { /* senza quote si perdono i dislivelli, non il resto */ }
 
-  try { await loadGraph(); draw(); loadCivici().then(() => {
-        if (S.civici) console.log('civici caricati:', S.civici.count); }); }
+  try { await loadGraph(); draw();
+        loadCivici().then(() => {
+          if (S.civici) console.log('civici caricati:', S.civici.count); });
+        loadAttivita().then(() => {
+          if (S.att) console.log('attivita caricate:', S.att.n); }); }
   catch (e) {
     emptyState(e.message === 'nodata'
       ? 'Il file dei percorsi non è ancora stato caricato in questa pagina.'

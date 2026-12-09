@@ -123,6 +123,9 @@ body {
   padding-top: 12px; padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
   max-height: 72vh; overflow-y: auto; transform: translateY(0); transition: transform .22s ease;
 }
+/* In navigazione il foglio non deve crescere fino a coprire il puntino, che
+   sta in basso: oltre questa altezza scorre al suo interno. */
+#sheet.nav { max-height: 52vh; }
 #sheet[hidden] { display: block !important; transform: translateY(110%); pointer-events: none; }
 .sheet-h { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
 .sheet-h h2 { font: 600 16px/1.2 "Space Grotesk", Inter, sans-serif; margin: 0; flex: 1 1 auto; }
@@ -1854,6 +1857,7 @@ function startNav() {
   // schermo e si sa quanto e' alto.
   S.view.mpp = S.prefs.navZoom;
   S.anchorY = 0.72;
+  $('sheet').classList.add('nav');
   if (S.gps) { S.view.lat = S.gps.lat; S.view.lon = S.gps.lon; }
   if (S.prefs.ruota) spinVerso(direzioneDiMarcia());
   navTick(); draw();
@@ -1861,6 +1865,7 @@ function startNav() {
 function stopNav() {
   S.navOn = false;
   S.fuoriRotta = 0; S.riaggancia = 0;
+  $('sheet').classList.remove('nav');
   S.anchorY = 0.5;
   spinVerso(0);
   if (S.wakeLock) { try { S.wakeLock.release(); } catch (e) {} S.wakeLock = null; }

@@ -207,6 +207,72 @@ const server = http.createServer((req, res) => {
   check(contro.destraPulita, 'il controviale di destra e\' senza rotaie nei dati',
         contro.destraConRotaie + ' archi con rotaie su ' + contro.destraArchi);
 
+  // 7. Stando esattamente sulla linea del percorso non si deve mai risultare
+  //    fuori rotta, nemmeno in mezzo a un rettilineo lungo. Nasce da un giro
+  //    vero: su un percorso breve l'app dava "fuori percorso" tre volte,
+  //    perche' misurava la distanza dai vertici e fra due vertici ci possono
+  //    essere oltre 300 m.
+  const linea = await page.evaluate(() => {
+    const prova = (A, B) => {
+      S.navOn = false;
+      S.from = {lat: A[0], lon: A[1]}; S.to = {lat: B[0], lon: B[1], name: 'x'};
+      computeRoute();
+      if (!S.route) return null;
+      const pts = S.route.pts, ml = mlon(A[0]);
+      // il punto di partenza del finto GPS: in mezzo al percorso
+      window.__finto(pts[0][0], pts[0][1], 8, 4, 600);
+      startNav();
+      let allarmi = 0, maxD = 0, salti = 0, passi = 0;
+      for (let i = 0; i + 1 < pts.length; i++) {
+        const a = pts[i], b = pts[i + 1];
+        const len = Math.hypot((b[1]-a[1])*ml, (b[0]-a[0])*MLAT);
+        if (len > 90) salti++;
+        // mi metto a meta' del segmento, esattamente sulla linea
+        const q = [(a[0]+b[0])/2, (a[1]+b[1])/2];
+        window.__finto(q[0], q[1], 8, 4, 120);
+        passi++;
+        if (S.fuoriRotta) { allarmi++; maxD = Math.max(maxD, S.fuoriRotta); }
+      }
+      const r = {allarmi, maxD, salti, passi, dist: Math.round(S.route.dist)};
+      stopNav();
+      return r;
+    };
+    return {
+      breve: prova([45.0703, 7.6855], [45.0680, 7.6920]),
+      lungo: prova([45.0703, 7.6855], [45.0210, 7.6260]),
+      giro:  prova([45.0960518, 7.7181499], [45.0877349, 7.6683351]),
+    };
+  });
+  for (const k in linea) {
+    const r = linea[k];
+    check(r && r.allarmi === 0,
+      `sulla linea del percorso (${k}) non risulta mai fuori rotta`,
+      r ? `${r.passi} punti, ${r.salti} rettilinei oltre 90 m, ${r.allarmi} allarmi` +
+          (r.maxD ? `, fino a ${r.maxD} m` : '') : 'nessun percorso');
+  }
+
+  // 8. Il puntino non deve finire sotto il foglio in fondo allo schermo.
+  const ancora = await page.evaluate(() => {
+    S.from = {lat: 45.0703, lon: 7.6855}; S.to = {lat: 45.0540, lon: 7.6870, name: 'x'};
+    computeRoute();
+    window.__finto(45.0703, 7.6855, 8, 4, 600);
+    startNav();
+    const misura = () => {
+      const hf = document.getElementById('sheet').getBoundingClientRect().height;
+      return {y: H * S.anchorY, cimaFoglio: H - hf, H, hf: Math.round(hf)};
+    };
+    const normale = misura();
+    // con l'avviso di fuori rotta il foglio cresce
+    S.fuoriRotta = 180; showNavSheet({acc: 100, cur: S.route.steps[0], hill: null, rest: 1000});
+    const conAvviso = misura();
+    S.fuoriRotta = 0;
+    return {normale, conAvviso};
+  });
+  for (const [eti, m] of [['foglio normale', ancora.normale], ['foglio con avviso', ancora.conAvviso]])
+    check(m.y < m.cimaFoglio - 20,
+      `il puntino resta sopra il foglio (${eti})`,
+      `puntino a ${Math.round(m.y)} px, foglio alto ${m.hf} px e comincia a ${Math.round(m.cimaFoglio)} px`);
+
   const real = errors.filter(e => !/fonts\.googleapis|ERR_|Failed to load/.test(e));
   check(real.length === 0, 'nessun errore di script', real.slice(0, 2).join(' | '));
 

@@ -704,6 +704,7 @@ function resize() {
   cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   shadeCache = null;
+  aggiornaAncora();
   draw();
 }
 // La vista puo' essere ruotata: in navigazione la direzione di marcia sta in
@@ -1377,8 +1378,11 @@ function fitRoute(rt) {
 // ===========================================================================
 // 5. FOGLI E PANNELLI
 // ===========================================================================
-function closeSheet() { $('sheet').hidden = true; }
-function openSheet(html) { const s = $('sheet'); s.innerHTML = html; s.hidden = false; }
+function closeSheet() { $('sheet').hidden = true; aggiornaAncora(); }
+function openSheet(html) {
+  const s = $('sheet'); s.innerHTML = html; s.hidden = false;
+  aggiornaAncora();      // il foglio e' cambiato: il puntino non vada sotto
+}
 
 function mixBar(mix, dist) {
   let h = '<div class="mix">';
@@ -1845,7 +1849,9 @@ function startNav() {
   if (S.gpsState === 'off') startGps();
   else if (S.gpsState === 'denied' || S.gpsState === 'blocked') gpsNotice();
   requestWakeLock();
-  // vicino, e con il puntino in basso: davanti si vede la strada che viene
+  // vicino, e con il puntino in basso: davanti si vede la strada che viene.
+  // L'ancora esatta la calcola aggiornaAncora quando il foglio e' sullo
+  // schermo e si sa quanto e' alto.
   S.view.mpp = S.prefs.navZoom;
   S.anchorY = 0.72;
   if (S.gps) { S.view.lat = S.gps.lat; S.view.lon = S.gps.lon; }
@@ -1860,15 +1866,49 @@ function stopNav() {
   if (S.wakeLock) { try { S.wakeLock.release(); } catch (e) {} S.wakeLock = null; }
   showRouteSheet();
 }
+// Distanza di un punto da un segmento, in metri, piu' la frazione di segmento
+// a cui cade la perpendicolare. Il punto e' l'origine del piccolo sistema di
+// coordinate, cosi' non servono sottrazioni ripetute.
+function distanzaDaSegmento(lat, lon, a, b, ml) {
+  const ax = (a[1] - lon) * ml, ay = (a[0] - lat) * MLAT;
+  const bx = (b[1] - lon) * ml, by = (b[0] - lat) * MLAT;
+  const dx = bx - ax, dy = by - ay;
+  const L = dx * dx + dy * dy;
+  let t = L ? -(ax * dx + ay * dy) / L : 0;
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  return {d: Math.hypot(ax + dx * t, ay + dy * t), t};
+}
+
+// In navigazione il puntino sta in basso, per vedere la strada davanti. Ma il
+// foglio in fondo allo schermo cresce con gli avvisi e arrivava a coprirlo:
+// un avviso in piu' e il puntino spariva sotto. Qui l'ancora si calcola
+// dall'altezza vera del foglio, lasciandogli sopra un po' di respiro.
+function aggiornaAncora() {
+  if (!S.navOn) { S.anchorY = 0.5; return; }
+  const el = $('sheet');
+  const hf = (el && !el.hidden) ? el.getBoundingClientRect().height : 0;
+  const y = (H - hf - 64) / H;
+  S.anchorY = Math.max(0.34, Math.min(0.74, y));
+}
+
 function navTick() {
   const rt = S.route; if (!rt || !S.gps) { showNavSheet(null); return; }
-  // punto del percorso più vicino, cercando in avanti
-  let best = S.navIdx, bestD = Infinity;
+  // Punto del percorso piu' vicino. La distanza si misura dalla LINEA, non dai
+  // vertici: fra due vertici di un rettilineo ci possono essere 300 m, e
+  // stando esattamente sulla strada si risultava a 170 m dal vertice piu'
+  // vicino, quindi "fuori percorso" senza esserlo. Capitava anche su percorsi
+  // brevi, dove bastano un paio di rettilinei.
+  let best = S.navIdx, bestD = Infinity, fraz = 0;
   const ml = mlon(S.gps.lat);
-  const from = Math.max(0, S.navIdx - 8), to = Math.min(rt.pts.length - 1, S.navIdx + 120);
+  const from = Math.max(0, S.navIdx - 8);
+  const to = Math.min(rt.pts.length - 2, S.navIdx + 120);
   for (let i = from; i <= to; i++) {
-    const d = Math.hypot((rt.pts[i][1] - S.gps.lon) * ml, (rt.pts[i][0] - S.gps.lat) * MLAT);
-    if (d < bestD) { bestD = d; best = i; }
+    const r = distanzaDaSegmento(S.gps.lat, S.gps.lon, rt.pts[i], rt.pts[i + 1], ml);
+    if (r.d < bestD) { bestD = r.d; best = i; fraz = r.t; }
+  }
+  if (rt.pts.length === 1) {
+    bestD = Math.hypot((rt.pts[0][1] - S.gps.lon) * ml, (rt.pts[0][0] - S.gps.lat) * MLAT);
+    best = 0; fraz = 0;
   }
   S.navIdx = best;
   // dopo un tocco sulla mappa la vista torna sul puntino da sola
@@ -1912,10 +1952,16 @@ function navTick() {
     }
   } else if (bestD <= soglia) { S.offRouteSince = 0; S.fuoriRotta = 0; }
 
-  // distanza percorsa, tratto corrente, salita in arrivo
+  // Distanza percorsa, tratto corrente, salita in arrivo. Alla somma dei
+  // vertici passati si aggiunge la frazione del segmento in corso: su un
+  // rettilineo di 300 m il contatore non resta fermo per poi saltare.
   let acc = 0;
   for (let i = 1; i <= S.navIdx; i++)
     acc += Math.hypot((rt.pts[i][1] - rt.pts[i-1][1]) * ml, (rt.pts[i][0] - rt.pts[i-1][0]) * MLAT);
+  if (S.navIdx + 1 < rt.pts.length) {
+    const a = rt.pts[S.navIdx], b = rt.pts[S.navIdx + 1];
+    acc += fraz * Math.hypot((b[1] - a[1]) * ml, (b[0] - a[0]) * MLAT);
+  }
   const cur = rt.steps.find(s => acc >= s.at && acc < s.at + s.len) || rt.steps[rt.steps.length - 1];
 
   const hill = rt.hills.find(x => x.at > acc && x.at - acc <= S.prefs.warnM);

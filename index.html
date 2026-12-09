@@ -554,7 +554,8 @@ const CAT_ATT = {
   4:  {n: 'Cibo da asporto',   s: 'asporto kebab hamburger panini street food takeaway'},
   5:  {n: 'Gelateria',         s: 'gelateria gelato gelati'},
   6:  {n: 'Panetteria',        s: 'panetteria panificio forno pane pasticceria dolci'},
-  7:  {n: 'Alimentari',        s: 'alimentari supermercato supermercati spesa market macelleria frutta verdura drogheria'},
+  7:  {n: 'Supermercato',      s: 'supermercato supermercati market minimarket spesa alimentari discount'},
+  50: {n: 'Negozio di cibo',   s: 'macelleria frutta verdura fruttivendolo pescheria formaggi salumeria gastronomia drogheria cioccolato vino enoteca alimentari'},
   8:  {n: 'Farmacia',          s: 'farmacia farmacie medicine'},
   9:  {n: 'Ospedale',          s: 'ospedale ospedali pronto soccorso'},
   10: {n: 'Ambulatorio',       s: 'ambulatorio medico dottore dentista studio medico analisi'},
@@ -596,7 +597,7 @@ const CAT_ATT = {
   46: {n: 'Ufficio',           s: 'ufficio studio agenzia assicurazione commercialista avvocato notaio'},
   47: {n: 'Servizio pubblico', s: 'fontana toret acqua bagni pubblici fontanella riciclo'},
   48: {n: 'Mercato e centri',  s: 'mercato mercati centro civico centro sociale sala eventi'},
-  49: {n: 'Altro',             s: ''},
+  51: {n: 'Altro',             s: ''},
 };
 // le parole di ogni categoria, normalizzate una volta sola
 const CAT_PAROLE = {};
@@ -653,13 +654,23 @@ function cercaAttivita(q, limit = 8) {
   const parole = nq.split(' ').filter(Boolean);
   const esc2 = t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // la query e' il nome di una categoria?
-  const catChieste = [];
+  // Prima le categorie che contengono la parola esatta, e solo se non ce ne
+  // sono quelle che la contengono come inizio di parola. Altrimenti "poste"
+  // pescava i posteggi, perche' "posteggio" comincia per "poste".
+  const esatte = [], perInizio = [];
   for (const k in CAT_PAROLE) {
     const pw = CAT_PAROLE[k];
     if (!pw.length) continue;
-    const quante = parole.filter(w => pw.some(p => p === w || (w.length > 3 && p.startsWith(w)))).length;
-    if (quante === parole.length) catChieste.push(+k);
+    if (parole.every(w => pw.includes(w))) esatte.push(+k);
+    else if (parole.every(w => pw.some(p => p === w || (w.length > 3 && p.startsWith(w)))))
+      perInizio.push(+k);
   }
+  const catChieste = esatte.length ? esatte : perInizio;
+  // Cercare un genere e cercare un nome sono due cose diverse. Con "farmacia"
+  // vuoi la farmacia dietro l'angolo: un posto che per caso si chiama
+  // "Farmacia" a un chilometro e mezzo, o un bar chiamato "Farmacia del
+  // Cambio", non servono. Con "museo egizio" vuoi quello, dove che sia.
+  const perGenere = catChieste.length > 0;
   const rif = S.gps || S.view;
   const ml = mlon(rif.lat);
   const out = [];
@@ -675,13 +686,14 @@ function cercaAttivita(q, limit = 8) {
     else if (re.test(b)) sc = 620;
     else if (b.includes(nq)) sc = 330;
     else if (parole.length > 1 && parole.every(w => b.includes(w))) sc = 300;
-    if (catChieste.includes(A.cat[i])) sc = Math.max(sc, 520);
+    if (perGenere) sc = catChieste.includes(A.cat[i]) ? 700 : Math.min(sc, 380);
     if (!sc) continue;
     const d = Math.hypot((A.lon[i] - rif.lon) * ml, (A.lat[i] - rif.lat) * MLAT);
-    // vicino conta, ma non deve schiacciare un nome esatto lontano
+    // cercando un genere la distanza pesa il doppio: e' quasi tutto quello
+    // che distingue una farmacia dall'altra
+    const pena = perGenere ? Math.min(500, d / 12) : Math.min(400, d / 18);
     out.push({att: true, idx: i, name: A.nomi[i], cat: A.cat[i],
-              lat: A.lat[i], lon: A.lon[i], dist: d,
-              score: sc - Math.min(260, d / 60)});
+              lat: A.lat[i], lon: A.lon[i], dist: d, score: sc - pena});
   }
   out.sort((a, b) => b.score - a.score);
   return out.slice(0, limit);
@@ -1296,8 +1308,9 @@ function edgeCost(e, dir, prof) {
   const controsenso = (fl & F.ONEWAY_FW) ? dir < 0 : (fl & F.ONEWAY_BW) ? dir > 0 : false;
   if (controsenso) {
     const grosso = (fl & F.MAIN_ROAD) || (fl & (F.TRAM_LIVE | F.TRAM_DEAD));
-    risk += grosso ? 4.0 : 1.5;
-    tContro = grosso ? 4.0 : 1.5;       // frazione di tempo in piu'
+    const w = prof.wContro === undefined ? 1 : prof.wContro;
+    risk += (grosso ? 4.0 : 1.5) * w;
+    tContro = (grosso ? 4.0 : 1.5) * w;   // frazione di tempo in piu'
   }
   if (fl & F.AREA_VIETATA) risk += 60;
   if (fl & F.ACCESSO_PRIV) risk += 14;
@@ -1432,11 +1445,32 @@ function summarize(edges, nodes) {
 // fast: quasi puro tempo, serve da riferimento per la regola del tempo in più.
 // safe: evita volentieri binari, pavé e strade di scorrimento.
 // flat: come safe, ma paga molto le salite.
+// wContro: quanto pesa andare contromano. Di norma 1, cioe' il contromano si
+// evita. Se pero' evitarlo costasse piu' della soglia dell'utente, si rifa' il
+// conto con 0 (contromano libero) e si prende quello, dicendolo.
 const PROF = {
-  fast:  {wSafe: 0.02, wHill: 0.1},
-  safe:  {wSafe: 1.20, wHill: 0.3},
-  flat:  {wSafe: 0.80, wHill: 4.0},
+  fast:  {wSafe: 0.02, wHill: 0.1, wContro: 1},
+  safe:  {wSafe: 1.20, wHill: 0.3, wContro: 1},
+  flat:  {wSafe: 0.80, wHill: 4.0, wContro: 1},
 };
+const contromanoLibero = prof => ({...prof, wContro: 0});
+
+// Quanti metri di un percorso si fanno contromano, e su quali vie.
+function metriContromano(r) {
+  const G = S.G;
+  let m = 0; const vie = {};
+  for (let i = 0; i < r.edges.length; i++) {
+    const e = r.edges[i], fl = G.eFlag[e];
+    const avanti = r.nodes[i] === G.eA[e];
+    const no = (fl & F.ONEWAY_FW) ? !avanti : (fl & F.ONEWAY_BW) ? avanti : false;
+    if (!no) continue;
+    m += G.eLen[e];
+    const nm = G.nameOf(G.eName[e]) || 'una via senza nome';
+    vie[nm] = (vie[nm] || 0) + G.eLen[e];
+  }
+  return {m, vie: Object.entries(vie).map(([via, len]) => ({via, len}))
+                      .sort((a, b) => b.len - a.len)};
+}
 
 // La scelta del percorso non tocca ne' la vista ne' i fogli: serve sia al
 // calcolo normale sia al ricalcolo mentre si pedala, che la vista non la
@@ -1471,7 +1505,26 @@ function scegliPercorso(from, to, zitto) {
             Math.round((ratio - 1) * 100) + '% in più';
     }
   }
-  return {chosen, alt, why, fast, safe};
+  // I sensi unici non sono un divieto: in bici un pezzetto contromano in una
+  // via tranquilla si fa. Di norma pero' si evita, perche' costa pochissimo:
+  // su dieci percorsi di prova evitarlo allunga lo 0,7% e toglie 13,9 km di
+  // contromano. La regola dell'utente fa da valvola: se evitarlo costasse piu'
+  // della sua soglia, si va contromano e glielo si dice.
+  const profScelto = chosen === fast ? PROF.fast
+                   : (S.prefs.avoidHills ? PROF.flat : PROF.safe);
+  const libero = dijkstra(a, b, contromanoLibero(profScelto));
+  let contro = metriContromano(chosen), controNota = null;
+  if (libero && chosen.time > libero.time * (1 + S.prefs.tol / 100)) {
+    const costo = Math.round((chosen.time / libero.time - 1) * 100);
+    chosen = libero;
+    contro = metriContromano(libero);
+    if (contro.m > 15) controNota = {m: contro.m, vie: contro.vie, costo};
+    why += (why ? '; ' : '') + `passa contromano: evitarlo costava ${costo}% di tempo in piu'`;
+  } else if (contro.m > 15) {
+    // contromano che non si poteva evitare comunque
+    controNota = {m: contro.m, vie: contro.vie, costo: null};
+  }
+  return {chosen, alt, why, fast, safe, contro: controNota};
 }
 
 function computeRoute() {
@@ -1479,6 +1532,7 @@ function computeRoute() {
   const r = scegliPercorso(from, S.to);
   if (!r) return;
   S.route = r.chosen; S.routeAlt = r.alt; S.routeWhy = r.why;
+  S.routeContro = r.contro;
   S.routeFast = r.fast; S.routeSafe = r.safe;
   fitRoute(r.chosen);
   showRouteSheet();
@@ -1494,6 +1548,7 @@ function ricalcolaInMarcia() {
   const r = scegliPercorso({lat: S.gps.lat, lon: S.gps.lon, name: 'posizione'}, S.to, true);
   if (!r) { toast('Non riesco a ricalcolare da qui: continuo col percorso di prima', 4000); return false; }
   S.route = r.chosen; S.routeAlt = r.alt; S.routeWhy = r.why;
+  S.routeContro = r.contro;
   S.routeFast = r.fast; S.routeSafe = r.safe;
   S.navIdx = 0; S.lastWarnedHill = -1;
   S.follow = true;
@@ -1572,6 +1627,17 @@ function showRouteSheet() {
         esc(nm) + ' (' + fmtM(v.len) + (v.dead ? ', rotaie dismesse' : '') + ')'
       ).join(' · ')}${list.length > 3 ? ' e altre ' + (list.length - 3) + ' vie' : ''}.
       Non so se ci sia spazio tra rotaie e marciapiede: quando ci passi, dimmelo e me lo ricordo.</div>`;
+  }
+  // Contromano: c'e' solo se evitarlo costava piu' del 10% di tempo, cioe' se
+  // l'utente ha deciso che a quel prezzo preferisce passarci. Va detto.
+  if (S.routeContro) {
+    const c = S.routeContro;
+    const vie = c.vie.slice(0, 3).map(v => esc(v.via) + ' (' + fmtM(v.len) + ')').join(' &middot; ');
+    h += `<div class="alert"><b>Contromano: ${fmtM(c.m)}</b>
+      ${vie}${c.vie.length > 3 ? ' e altre ' + (c.vie.length - 3) : ''}.
+      ${c.costo === null
+        ? 'Non c&#39;era modo di evitarlo.'
+        : `Evitarlo costava ${c.costo}% di tempo in piu&#39;, oltre la soglia che hai messo.`}</div>`;
   }
   if (rt.vietati && rt.vietati.length) {
     const tot = rt.vietati.reduce((a, b) => a + b.len, 0);
@@ -2261,7 +2327,7 @@ function showResults(which, q) {
   box.innerHTML = res.map((r, i) => {
     let sub;
     if (r.att) {
-      const c = CAT_ATT[r.cat] || CAT_ATT[49];
+      const c = CAT_ATT[r.cat] || CAT_ATT[51];
       sub = `${esc(c.n)} &middot; a ${fmtM(r.dist)} da qui`;
     } else {
       sub = `${r.zona} &middot; ${fmtM(r.len)}`;

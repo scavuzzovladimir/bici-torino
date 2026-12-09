@@ -42,7 +42,7 @@ const check = (c, m, x) => { console.log((c ? 'ok       ' : 'FALLITO  ') + m + (
     if (indirizzo) for (const a of att) a.score -= 700;
     return [...vie, ...att].sort((a,b)=>b.score-a.score).slice(0,9)
       .map(r => ({nome: r.name, att: !!r.att,
-                  cat: r.att ? CAT_ATT[r.cat].n : null,
+                  cat: r.att ? CAT_ATT[r.cat] ? CAT_ATT[r.cat].n : '?' : null,
                   d: r.att ? Math.round(r.dist) : null}));
   }, {q});
 

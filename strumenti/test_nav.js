@@ -273,6 +273,36 @@ const server = http.createServer((req, res) => {
       `il puntino resta sopra il foglio (${eti})`,
       `puntino a ${Math.round(m.y)} px, foglio alto ${m.hf} px e comincia a ${Math.round(m.cimaFoglio)} px`);
 
+  // 9. La valvola sui sensi unici: di norma il contromano si evita, ma se
+  //    evitarlo costasse piu' della soglia dell'utente si passa comunque e
+  //    lo si dice. Con la soglia a zero la valvola deve scattare sempre che
+  //    il percorso libero sia piu' rapido.
+  const valvola = await page.evaluate(() => {
+    const A = {lat: 45.0960518, lon: 7.7181499}, B = {lat: 45.0877349, lon: 7.6683351};
+    S.navOn = false;
+    const conSoglia = (tol) => {
+      S.prefs.tol = tol;
+      S.from = {lat: A.lat, lon: A.lon}; S.to = {lat: B.lat, lon: B.lon, name: 'x'};
+      computeRoute();
+      return {m: Math.round(metriContromano(S.route).m),
+              tempo: Math.round(S.route.time), dist: Math.round(S.route.dist),
+              nota: S.routeContro ? S.routeContro.costo : 'nessuna',
+              why: S.routeWhy};
+    };
+    const normale = conSoglia(10);
+    const stretta = conSoglia(0);
+    S.prefs.tol = 10;
+    return {normale, stretta};
+  });
+  check(valvola.normale.m === 0, 'con la soglia normale il percorso non va contromano',
+        `${valvola.normale.m} m, ${valvola.normale.dist} m totali`);
+  check(valvola.stretta.m > 0 && valvola.stretta.tempo <= valvola.normale.tempo,
+        'con soglia zero cede e passa contromano, ma piu rapido',
+        `${valvola.stretta.m} m contromano, ${valvola.stretta.tempo} s contro ${valvola.normale.tempo} s`);
+  check(valvola.stretta.nota !== 'nessuna' && /contromano/.test(valvola.stretta.why || ''),
+        'quando cede, lo dice nel riepilogo',
+        String(valvola.stretta.why).slice(0, 80));
+
   const real = errors.filter(e => !/fonts\.googleapis|ERR_|Failed to load/.test(e));
   check(real.length === 0, 'nessun errore di script', real.slice(0, 2).join(' | '));
 

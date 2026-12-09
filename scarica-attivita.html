@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Scarica le attivita</title>
+<style>
+  :root { color-scheme: light dark; --bg:#faf9f7; --fg:#1b1a18; --ac:#1f6f43;
+          --dim:#5d5a55; --line:#e2dfd9; --bad:#a3332a; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#16181a; --fg:#eceae6;
+          --ac:#54c98a; --dim:#a4a09a; --line:#2c2f33; --bad:#f08a7e; } }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font:16px/1.55 system-ui,-apple-system,Segoe UI,sans-serif;
+         padding:28px max(16px,env(safe-area-inset-left,0px)) 48px; }
+  main { max-width:640px; margin:0 auto; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  p.sub { color:var(--dim); margin:0 0 22px; }
+  button.go { display:block; width:100%; border:0; cursor:pointer;
+         font:600 17px/1 system-ui,sans-serif; background:var(--ac); color:#fff;
+         padding:18px 20px; border-radius:12px; }
+  button.go[disabled] { opacity:.55; cursor:default; }
+  #stato { margin:18px 0 0; min-height:1.6em; }
+  #stato.bad { color:var(--bad); }
+  ol { padding-left:22px; margin:20px 0 0; }
+  li { margin-bottom:8px; }
+  .nota { margin-top:26px; padding-top:18px; border-top:1px solid var(--line);
+          color:var(--dim); font-size:14px; }
+  code { background:rgba(127,127,127,.14); padding:1px 5px; border-radius:4px; font-size:13px; }
+  a { color:var(--ac); }
+</style></head><body><main>
+<h1>Attivit&agrave; di Torino per l&rsquo;app della bici</h1>
+<p class="sub">Nomi, coordinate e genere di circa 13.000 posti &mdash; locali,
+negozi, cinema, uffici, parchi &mdash; per cercarli per nome nell&rsquo;app
+senza passare dal numero civico. Circa 1 MB.</p>
+
+<button class="go" id="vai">Scarica il file</button>
+<p id="stato"></p>
+
+<ol>
+  <li>Premi il bottone e <b>aspetta</b>: la richiesta pu&ograve; metterci da
+      dieci secondi a un paio di minuti, i server di OpenStreetMap sono spesso
+      carichi. Qui sotto vedi a che punto &egrave;.</li>
+  <li>Il file finisce in <code>Download</code> come
+      <code>attivita-torino.csv</code>. Va bene l&igrave;, non serve
+      spostarlo.</li>
+  <li>Scrivimi che l&rsquo;hai scaricato e penso al resto.</li>
+</ol>
+
+<div class="nota">
+  La pagina chiede i dati per conto suo invece di aprire l&rsquo;indirizzo:
+  aprendolo, il server risponde <i>406 Not Acceptable</i>, perch&eacute;
+  accetta solo richieste fatte in quel modo.<br>
+  Se tutti e tre i server falliscono, riprova fra qualche minuto: capita
+  spesso che siano occupati.<br>
+  Dati da <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>,
+  licenza ODbL, tramite Overpass API.
+</div>
+</main>
+<script>
+const QUERY = "[out:csv(::type,::id,::lat,::lon,name,amenity,shop,tourism,leisure,office,healthcare,craft;false)][timeout:300];(nwr[\"amenity\"][\"name\"](45.000,7.565,45.148,7.785);nwr[\"shop\"][\"name\"](45.000,7.565,45.148,7.785);nwr[\"tourism\"][\"name\"](45.000,7.565,45.148,7.785);nwr[\"leisure\"][\"name\"](45.000,7.565,45.148,7.785);nwr[\"office\"][\"name\"](45.000,7.565,45.148,7.785);nwr[\"healthcare\"][\"name\"](45.000,7.565,45.148,7.785);nwr[\"craft\"][\"name\"](45.000,7.565,45.148,7.785););out center;";
+const SPECCHI = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
+];
+const stato = document.getElementById('stato');
+const vai = document.getElementById('vai');
+const dì = (t, male) => { stato.textContent = t; stato.className = male ? 'bad' : ''; };
+
+vai.onclick = async () => {
+  vai.disabled = true;
+  const errori = [];
+  for (let i = 0; i < SPECCHI.length; i++) {
+    const m = SPECCHI[i], nome = m.split('/')[2];
+    dì(`Chiedo i dati a ${nome}… (server ${i + 1} di ${SPECCHI.length})`);
+    const t0 = Date.now();
+    try {
+      const r = await fetch(m, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: 'data=' + encodeURIComponent(QUERY),
+      });
+      const testo = await r.text();
+      const secondi = Math.round((Date.now() - t0) / 1000);
+      if (!r.ok) { errori.push(`${nome}: errore ${r.status}`); continue; }
+      if (testo.trim().startsWith('<') || /^\s*$/.test(testo)) {
+        errori.push(`${nome}: il server era occupato`); continue;
+      }
+      const righe = testo.trim().split('\n').length;
+      if (righe < 500) { errori.push(`${nome}: ha risposto solo ${righe} righe`); continue; }
+      const url = URL.createObjectURL(new Blob([testo], {type: 'text/csv'}));
+      const a = document.createElement('a');
+      a.href = url; a.download = 'attivita-torino.csv';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      dì(`Fatto: ${righe.toLocaleString('it')} posti, ${(testo.length / 1e6).toFixed(1)} MB, ` +
+         `in ${secondi} secondi. Il file è nella cartella Download. Ora scrivi a Claudio.`);
+      return;
+    } catch (e) {
+      errori.push(`${nome}: ${String(e).replace('TypeError: ', '')}`);
+    }
+  }
+  dì('Non ci sono riuscito. ' + errori.join('; ') + '. Riprova fra qualche minuto.', true);
+  vai.disabled = false;
+};
+</script>
+</body></html>

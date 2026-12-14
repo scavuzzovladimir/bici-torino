@@ -1314,13 +1314,20 @@ function edgeCost(e, dir, prof) {
   // profili, anche per il piu' veloce, che al rischio da' peso quasi nullo.
   // Senza di questo, il risparmio di semafori bastava a mandare il percorso
   // Settimo -> Garove sui 166 m di rotaie del controviale di Piazza Sofia.
-  const pena5 = cls === 5 ? len * SEC_PER_METRO_ROTAIE : 0;
+  const pena5 = cls === 5 ? len * SEC_PER_METRO_ROTAIE * (prof.wRot === undefined ? 1 : prof.wRot) : 0;
   let risk = CLS[cls].risk;
+  // "duro" sta a parte dal rischio: non sono preferenze ma cose che una
+  // bicicletta non fa (scale, cimiteri, cantieri, cortili privati). Il rischio
+  // lo pesa il profilo, il duro no: vale sempre uguale. Prima stava anche lui
+  // nel rischio, e il profilo piu' veloce, che al rischio da' peso 0,02, si
+  // ritrovava i cimiteri quasi gratis; col profilo di paragone, che ha peso
+  // zero, erano gratis del tutto e i percorsi ci passavano dentro.
+  let duro = 0;
   let tContro = 0;
   if (fl & F.MAIN_ROAD) risk += 0.25;
   if (fl & F.SIDEWALK) risk += 0.12;
   if (fl & F.PEDESTRIAN) risk += 0.08;
-  if (fl & F.STEPS) risk += 8;
+  if (fl & F.STEPS) duro += 8;
   if (fl & F.CYCLE_TRACK) risk = Math.max(0, risk - 0.08);
   // Non sono strade di passaggio: viali di cimiteri, cortili, corsie di
   // parcheggio, accessi privati. Restano percorribili solo se sono la meta.
@@ -1344,10 +1351,10 @@ function edgeCost(e, dir, prof) {
     risk += (grosso ? 4.0 : 1.5) * w;
     tContro = (grosso ? 4.0 : 1.5) * w;   // frazione di tempo in piu'
   }
-  if (fl & F.AREA_VIETATA) risk += 60;
-  if (fl & F.ACCESSO_PRIV) risk += 14;
-  if (fl & F.SERV_PRIVATO) risk += 9;
-  if (fl & F.SERV_INTERNO) risk += 2.5;
+  if (fl & F.AREA_VIETATA) duro += 60;
+  if (fl & F.ACCESSO_PRIV) duro += 14;
+  if (fl & F.SERV_PRIVATO) duro += 9;
+  if (fl & F.SERV_INTERNO) duro += 2.5;
   // di notte, i tratti bui nei parchi pesano
   if (isNight() && (fl & F.PARK)) {
     const lz = S.reports.light[zoneKey(G.nLat[a], G.nLon[a])];
@@ -1356,7 +1363,7 @@ function edgeCost(e, dir, prof) {
   }
   // il tempo in piu' del contromano vale per tutti i profili, anche per il
   // piu' veloce, che al rischio da' peso quasi nullo
-  return t * (1 + tContro) * (1 + prof.wSafe * risk) + attesa + pena5 + prof.wHill * Math.max(0, dz);
+  return t * (1 + tContro) * (1 + prof.wSafe * risk + duro) + attesa + pena5 + prof.wHill * Math.max(0, dz);
 }
 
 class Heap {
@@ -1504,6 +1511,13 @@ const PROF = {
   fast:  {wSafe: 0.02, wHill: 0.1, wContro: 1},
   safe:  {wSafe: 1.20, wHill: 0.3, wContro: 1},
   flat:  {wSafe: 0.80, wHill: 4.0, wContro: 1},
+  // Il metro di paragone: nessuna preferenza di comodita' (fondo, salite,
+  // rotaie), solo il tempo. Non e' pero' il percorso piu' veloce pensabile:
+  // continua a evitare il contromano, i cimiteri, i cortili e le scale, che
+  // non sono gusti ma cose che in bici non si fanno. Senza il contromano
+  // dentro, con la soglia al 5% il ripiego proponeva 2,4 km in senso vietato,
+  // e fino a 1,7 km su un corso. Un paragone irreale non e' un paragone.
+  puro:  {wSafe: 0, wHill: 0, wContro: 1, wRot: 0},
 };
 const contromanoLibero = prof => ({...prof, wContro: 0});
 
@@ -1576,7 +1590,32 @@ function scegliPercorso(from, to, zitto) {
     // contromano che non si poteva evitare comunque
     controNota = {m: contro.m, vie: contro.vie, costo: null};
   }
-  return {chosen, alt, why, fast, safe, contro: controNota};
+  // ---- il tetto -----------------------------------------------------------
+  // La soglia dell'utente (10% di tempo in piu') finora si misurava rispetto
+  // al percorso "veloce", che pero' non e' il piu' veloce possibile: e' gia'
+  // penalizzato un po' lui, dalle rotaie, dal contromano e da un pizzico di
+  // sicurezza. Misurare una percentuale a partire da un numero gia' gonfiato
+  // vuol dire lasciare scivolare il totale oltre la soglia senza accorgersene,
+  // e ogni penalita' aggiunta in futuro peggiorerebbe lo scivolamento.
+  // Qui il paragone e' con il percorso piu' veloce in assoluto, e il controllo
+  // e' l'ultimo: qualunque cosa succeda prima, il tetto resta quello fissato.
+  const puro = dijkstra(a, b, PROF.puro);
+  let tetto = null;
+  if (puro) {
+    const limite = puro.time * (1 + S.prefs.tol / 100);
+    if (chosen.time > limite) {
+      // fra i candidati gia' calcolati prendo il migliore che ci sta dentro;
+      // se non ne sta dentro nessuno, vale il piu' veloce in assoluto.
+      const dentro = [safe, fast, libero].filter(c => c && c.time <= limite);
+      const prima = chosen.time;
+      chosen = dentro.length ? dentro.reduce((x, y) => y.time < x.time ? y : x) : puro;
+      contro = metriContromano(chosen);
+      controNota = contro.m > 15 ? {m: contro.m, vie: contro.vie, costo: null} : null;
+      tetto = {prima: Math.round((prima / puro.time - 1) * 100), tol: S.prefs.tol};
+      why = `tenuto entro il +${S.prefs.tol}% di tempo che hai fissato`;
+    }
+  }
+  return {chosen, alt, why, fast, safe, puro, tetto, contro: controNota};
 }
 
 function computeRoute() {
@@ -1584,7 +1623,7 @@ function computeRoute() {
   const r = scegliPercorso(from, S.to);
   if (!r) return;
   S.route = r.chosen; S.routeAlt = r.alt; S.routeWhy = r.why;
-  S.routeContro = r.contro;
+  S.routeContro = r.contro; S.routeTetto = r.tetto;
   S.routeFast = r.fast; S.routeSafe = r.safe;
   fitRoute(r.chosen);
   showRouteSheet();
@@ -1600,7 +1639,7 @@ function ricalcolaInMarcia() {
   const r = scegliPercorso({lat: S.gps.lat, lon: S.gps.lon, name: 'posizione'}, S.to, true);
   if (!r) { toast('Non riesco a ricalcolare da qui: continuo col percorso di prima', 4000); return false; }
   S.route = r.chosen; S.routeAlt = r.alt; S.routeWhy = r.why;
-  S.routeContro = r.contro;
+  S.routeContro = r.contro; S.routeTetto = r.tetto;
   S.routeFast = r.fast; S.routeSafe = r.safe;
   S.navIdx = 0; S.lastWarnedHill = -1;
   S.follow = true;
@@ -1687,6 +1726,14 @@ function showRouteSheet() {
         esc(nm) + ' (' + fmtM(v.len) + (v.dead ? ', rotaie dismesse' : '') + ')'
       ).join(' · ')}${list.length > 3 ? ' e altre ' + (list.length - 3) + ' vie' : ''}.
       Non so se ci sia spazio tra rotaie e marciapiede: quando ci passi, dimmelo e me lo ricordo.</div>`;
+  }
+  // Quando il tetto e' scattato, il percorso proposto non e' quello che le
+  // preferenze avrebbero scelto: va detto, altrimenti sembra un capriccio.
+  if (S.routeTetto) {
+    const t = S.routeTetto;
+    h += `<div class="alert"><b>Scelto il piu&#39; rapido</b>
+      Il percorso con il fondo migliore costava ${t.prima}% di tempo in piu&#39;,
+      oltre il +${t.tol}% che hai fissato. Puoi alzare la soglia dalle impostazioni.</div>`;
   }
   // Contromano: c'e' solo se evitarlo costava piu' del 10% di tempo, cioe' se
   // l'utente ha deciso che a quel prezzo preferisce passarci. Va detto.

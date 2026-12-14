@@ -1,25 +1,3 @@
-<!doctype html>
-<html lang="it">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1">
-<meta name="theme-color" content="#0b8d7d" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0d1316" media="(prefers-color-scheme: dark)">
-<meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<link rel="manifest" href="manifest.json">
-<link rel="icon" href="icon.svg" type="image/svg+xml">
-<style>
-  :root { color-scheme: light;
-    padding-top: env(safe-area-inset-top, 0px);
-    padding-bottom: env(safe-area-inset-bottom, 0px); }
-  body { margin: 0; font: 14px system-ui, sans-serif; }
-  img { max-width: 100%; }
-  [hidden] { display: none !important; }
-</style>
-</head>
-<body>
 <title>Bici Torino</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap">
@@ -292,6 +270,7 @@ const S = {
   gpsAsked: false,         // la posizione e' stata chiesta dall'utente
   watchId: null,
   wakeLock: null,
+  schermoAvvisato: false,   // per dirlo una volta sola se il permesso manca
   route: null, routeAlt: null,
   att: null,               // attivita' commerciali e servizi, per la ricerca
   navOn: false, navIdx: 0, lastWarnedHill: -1, offRouteSince: 0,
@@ -392,13 +371,16 @@ async function loadGraph() {
   }
   const eA = new Uint32Array(nE), eB = new Uint32Array(nE), ePts = new Uint32Array(nE),
         ePtN = new Uint16Array(nE), eFlag = new Uint32Array(nE), eCls = new Uint8Array(nE),
-        eLen = new Uint16Array(nE), eName = new Uint32Array(nE), eSp = new Uint8Array(nE);
+        eLen = new Uint16Array(nE), eName = new Uint32Array(nE), eSp = new Uint8Array(nE),
+        eSem = new Uint8Array(nE), eAttr = new Uint8Array(nE);
   for (let i = 0; i < nE; i++, o += 28) {
     eA[i] = dv.getUint32(o, true); eB[i] = dv.getUint32(o + 4, true);
     ePts[i] = dv.getUint32(o + 8, true); eName[i] = dv.getUint32(o + 12, true);
     eFlag[i] = dv.getUint32(o + 16, true); ePtN[i] = dv.getUint16(o + 20, true);
     eLen[i] = dv.getUint16(o + 22, true); eCls[i] = dv.getUint8(o + 24);
     eSp[i] = dv.getUint8(o + 25);
+    eSem[i] = dv.getUint8(o + 26);     // semafori di incrocio sul tratto
+    eAttr[i] = dv.getUint8(o + 27);    // attraversamenti pedonali semaforizzati
   }
   const pLat = new Float64Array(nP), pLon = new Float64Array(nP);
   for (let i = 0; i < nP; i++, o += 8) {
@@ -420,6 +402,7 @@ async function loadGraph() {
     nameCache.set(idx, s); return s;
   };
   S.G = {nN, nE, nLat, nLon, nEle, eA, eB, ePts, ePtN, eFlag, eCls, eLen, eName, eSp,
+         eSem, eAttr,
          pLat, pLon, poiLat, poiLon, poiT, nPoi, nameOf, bbox};
   buildAdj(); buildGrid(); buildIndex();
 }
@@ -1283,6 +1266,16 @@ function edgeCost(e, dir, prof) {
   const grade = clamp(dz / len, -0.25, 0.25);
   const cls = G.eCls[e];
   let t = len / speedOn(cls, grade);
+  // L'attesa al semaforo sta fuori dalle moltiplicazioni che seguono: fermi al
+  // rosso non si corre nessun rischio e non si va contromano, quindi sono
+  // secondi puri. Sommandola dentro "t", il profilo sicuro la contava 2,2 volte
+  // e finiva per scappare dalle ciclabili dei corsi, che di semafori ne hanno.
+  const attesa = attesaSemafori(e);
+  // Supplemento per i binari in carreggiata senza spazio: vale per tutti i
+  // profili, anche per il piu' veloce, che al rischio da' peso quasi nullo.
+  // Senza di questo, il risparmio di semafori bastava a mandare il percorso
+  // Settimo -> Garove sui 166 m di rotaie del controviale di Piazza Sofia.
+  const pena5 = cls === 5 ? len * SEC_PER_METRO_ROTAIE : 0;
   let risk = CLS[cls].risk;
   let tContro = 0;
   if (fl & F.MAIN_ROAD) risk += 0.25;
@@ -1324,7 +1317,7 @@ function edgeCost(e, dir, prof) {
   }
   // il tempo in piu' del contromano vale per tutti i profili, anche per il
   // piu' veloce, che al rischio da' peso quasi nullo
-  return t * (1 + tContro) * (1 + prof.wSafe * risk) + prof.wHill * Math.max(0, dz);
+  return t * (1 + tContro) * (1 + prof.wSafe * risk) + attesa + pena5 + prof.wHill * Math.max(0, dz);
 }
 
 class Heap {
@@ -1411,7 +1404,7 @@ function dijkstra(src, dst, prof) {
 
 function summarize(edges, nodes) {
   const G = S.G;
-  let time = 0, dist = 0, up = 0, down = 0;
+  let time = 0, dist = 0, up = 0, down = 0, semafori = 0, attrav = 0, attese = 0;
   const mix = {1:0, 2:0, 3:0, 4:0, 5:0};
   const pts = [], steps = [], hills = [], issues = [], vietati = [];
   for (let i = 0; i < edges.length; i++) {
@@ -1426,7 +1419,9 @@ function summarize(edges, nodes) {
     const grade = clamp(dz / len, -0.25, 0.25);
     const cls = G.eCls[e];
     const key = segKey(e);
-    time += len / speedOn(cls, grade);
+    const fermo = attesaSemafori(e);
+    time += len / speedOn(cls, grade) + fermo;
+    semafori += G.eSem[e]; attrav += G.eAttr[e]; attese += fermo;
     dist += len; mix[cls] += len;
     if (dz > 0) up += dz; else down -= dz;
     if (grade * 100 >= S.prefs.hillStart && len >= 60)
@@ -1439,7 +1434,8 @@ function summarize(edges, nodes) {
     steps.push({e, from, to, len, cls, name: G.nameOf(G.eName[e]), at: dist - len,
                 flag: G.eFlag[e], key});
   }
-  return {edges, nodes, pts, time, dist, up, down, mix, steps, hills, issues, vietati};
+  return {edges, nodes, pts, time, dist, up, down, mix, steps, hills, issues,
+          vietati, semafori, attrav, attese};
 }
 
 // fast: quasi puro tempo, serve da riferimento per la regola del tempo in più.
@@ -1448,6 +1444,23 @@ function summarize(edges, nodes) {
 // wContro: quanto pesa andare contromano. Di norma 1, cioe' il contromano si
 // evita. Se pero' evitarlo costasse piu' della soglia dell'utente, si rifa' il
 // conto con 0 (contromano libero) e si prende quello, dicendolo.
+// Quanto fa perdere un semaforo, in secondi.
+// Arrivando a caso su un ciclo di durata C con r secondi di rosso, l'attesa
+// media e' r al quadrato diviso 2C: con un ciclo da 90 secondi e 45 di rosso
+// fa 11 secondi. Arrotondo a 12 perche' oltre al rosso c'e' la coda da
+// smaltire. A un attraversamento pedonale la strada ha verde quasi sempre,
+// quindi il rosso e' breve: 3 secondi.
+const SEC_SEMAFORO = 12;
+const SEC_ATTRAVERSAMENTO = 3;
+// Tarato sui dieci percorsi di prova: da 0,1 in su i 178 m di rotaie spariscono
+// tutti e il campione non si allunga (56,39 -> 56,57 km, 290 min in entrambi i
+// casi). Tenuto a 0,30 per avere margine. Resta modificabile per le prove.
+let SEC_PER_METRO_ROTAIE = 0.30;
+function attesaSemafori(e) {
+  const G = S.G;
+  return G.eSem[e] * SEC_SEMAFORO + G.eAttr[e] * SEC_ATTRAVERSAMENTO;
+}
+
 const PROF = {
   fast:  {wSafe: 0.02, wHill: 0.1, wContro: 1},
   safe:  {wSafe: 1.20, wHill: 0.3, wContro: 1},
@@ -1610,6 +1623,14 @@ function showRouteSheet() {
       <div class="stat"><b>${fmtM(rt.dist)}</b><span>distanza</span></div>
       <div class="stat"><b>${Math.round(rt.up)} m</b><span>salita</span></div>
     </div>`;
+  if (rt.semafori || rt.attrav) {
+    const pezzi = [];
+    if (rt.semafori) pezzi.push(rt.semafori + ' semafor' + (rt.semafori === 1 ? 'o' : 'i'));
+    if (rt.attrav) pezzi.push(rt.attrav + ' attraversament' + (rt.attrav === 1 ? 'o' : 'i') +
+                              ' semaforizzat' + (rt.attrav === 1 ? 'o' : 'i'));
+    h += `<p class="hint" style="margin-top:6px">${pezzi.join(' e ')}: nel tempo
+      ${fmtT(rt.attese)} di attesa stimata.</p>`;
+  }
   if (S.routeWhy) h += `<p class="hint" style="margin-top:8px">${esc(S.routeWhy)}.</p>`;
   h += mixBar(rt.mix, rt.dist);
 
@@ -2012,9 +2033,38 @@ function gpsNotice() {
     ? 'Permesso negato. Concedi la posizione nelle impostazioni del browser.'
     : 'Questa pagina non può leggere il GPS: scegli il punto di partenza sulla mappa.', 5200);
 }
+// Tenere acceso lo schermo mentre si pedala. Il sistema operativo il permesso
+// lo revoca da solo in mille occasioni: una chiamata, un cambio di app, lo
+// schermo che si spegne una volta. Qui c'era il difetto: alla revoca
+// S.wakeLock restava pieno, cosi' il controllo "se non ce l'ho, chiedilo"
+// non scattava mai e lo schermo si spegneva per il resto del giro.
+let wlInCorso = null;      // una richiesta per volta: due in parallelo ne
+                           // ottenevano due, e il primo restava appeso
 async function requestWakeLock() {
-  try { S.wakeLock = await navigator.wakeLock.request('screen'); }
-  catch (e) { S.wakeLock = null; }
+  if (!('wakeLock' in navigator)) return;
+  if (schermoAcceso() || wlInCorso) return wlInCorso;
+  wlInCorso = (async () => {
+    try {
+      const w = await navigator.wakeLock.request('screen');
+      // nel frattempo il giro puo' essere finito: in quel caso si restituisce
+      if (!S.navOn || document.hidden) { try { await w.release(); } catch (e) {} return; }
+      S.wakeLock = w;
+      w.addEventListener('release', () => {
+        if (S.wakeLock === w) S.wakeLock = null;
+        // se stiamo ancora pedalando lo si richiede appena si puo'
+        if (S.navOn && !document.hidden) requestWakeLock();
+      });
+    } catch (e) {
+      S.wakeLock = null;
+    } finally {
+      wlInCorso = null;
+    }
+  })();
+  return wlInCorso;
+}
+
+function schermoAcceso() {
+  return !!(S.wakeLock && !S.wakeLock.released);
 }
 // La vista gira per gradi, non a scatti: un salto secco disorienta.
 let spinRaf = 0;
@@ -2082,6 +2132,7 @@ function stopNav() {
   S.anchorY = 0.5;
   spinVerso(0);
   if (S.wakeLock) { try { S.wakeLock.release(); } catch (e) {} S.wakeLock = null; }
+  S.schermoAvvisato = false;
   showRouteSheet();
 }
 // Distanza di un punto da un segmento, in metri, piu' la frazione di segmento
@@ -2129,6 +2180,10 @@ function navTick() {
     best = 0; fraz = 0;
   }
   S.navIdx = best;
+  // Il permesso di tenere acceso lo schermo si perde senza preavviso: a ogni
+  // lettura del GPS si controlla che ci sia ancora. Costa niente quando c'e'.
+  if (!document.hidden && !schermoAcceso()) requestWakeLock();
+
   // dopo un tocco sulla mappa la vista torna sul puntino da sola
   if (!S.follow && S.riaggancia && Date.now() > S.riaggancia) {
     S.follow = true; S.riaggancia = 0;
@@ -2438,7 +2493,7 @@ async function boot() {
   startGps();
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && S.navOn && !S.wakeLock) requestWakeLock();
+    if (!document.hidden && S.navOn) requestWakeLock();
   });
 
   // Copia locale dell'app, per pedalare dove non c'e' campo. Funziona solo
@@ -2459,6 +2514,3 @@ async function boot() {
 }
 boot();
 </script>
-
-</body>
-</html>

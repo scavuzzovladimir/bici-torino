@@ -31,15 +31,15 @@
   --bg: #0d1316; --surface: #161d22; --surface-2: #1d262c; --fg: #e9eff3;
   --fg-dim: #94a4b0; --line: #2a353d; --accent: #35c9b2; --accent-ink: #06211d;
   --alt: #a79af0; --warn: #e7a35e; --bad: #ff8d7e;
-  --c1: #3fc275; --c2: #6c7b88; --c3: #c9a04a; --c4: #b483ae; --c5: #ff6b5c;
-  --rail: #ff7a68; --water: #1b3344; --park: #1d2e22; --gps: #5ea0ff;
+  --c1: #3fc275; --c2: #49555f; --c3: #8f7338; --c4: #7b5a78; --c5: #ff6b5c;
+  --rail: #b8503f; --water: #1b3344; --park: #1d2e22; --gps: #5ea0ff;
   --shadow: 0 2px 14px rgba(0,0,0,.5); color-scheme: dark } }
 :root[data-theme="dark"] {
   --bg: #0d1316; --surface: #161d22; --surface-2: #1d262c; --fg: #e9eff3;
   --fg-dim: #94a4b0; --line: #2a353d; --accent: #35c9b2; --accent-ink: #06211d;
   --alt: #a79af0; --warn: #e7a35e; --bad: #ff8d7e;
-  --c1: #3fc275; --c2: #6c7b88; --c3: #c9a04a; --c4: #b483ae; --c5: #ff6b5c;
-  --rail: #ff7a68; --water: #1b3344; --park: #1d2e22; --gps: #5ea0ff;
+  --c1: #3fc275; --c2: #49555f; --c3: #8f7338; --c4: #7b5a78; --c5: #ff6b5c;
+  --rail: #b8503f; --water: #1b3344; --park: #1d2e22; --gps: #5ea0ff;
   --shadow: 0 2px 14px rgba(0,0,0,.5); color-scheme: dark }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -287,6 +287,7 @@ const S = {
   reports: {tram: {}, light: {}, banned: {}, surface: {}},
   offline: null,           // stato della copia locale
   pickMode: null,          // 'from' | 'to'
+  tema: 'auto',            // auto | light | dark
 };
 
 // ---- utilita' -------------------------------------------------------------
@@ -888,8 +889,7 @@ function drawShade() {
     const c = document.createElement('canvas');
     c.width = d.cols; c.height = d.rows;
     const g2 = c.getContext('2d'), img = g2.createImageData(d.cols, d.rows);
-    const dark = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim().length &&
-                 matchMedia('(prefers-color-scheme: dark)').matches;
+    const dark = temaScuro();
     for (let i = 0; i < d.rows; i++) for (let j = 0; j < d.cols; j++) {
       const h = d.g[i*d.cols+j];
       const hx = d.g[i*d.cols + clamp(j+1,0,d.cols-1)] - d.g[i*d.cols + clamp(j-1,0,d.cols-1)];
@@ -919,6 +919,23 @@ function drawShade() {
 function clsColor(c) {
   return getComputedStyle(document.documentElement).getPropertyValue('--c' + c).trim() || '#888';
 }
+// ---- tema chiaro / scuro --------------------------------------------------
+// Di norma segue il telefono, ma di sera il telefono passa allo scuro da solo
+// e la mappa cambia faccia senza preavviso: da qui si puo' fissare.
+function temaScuro() {
+  if (S.tema === 'dark') return true;
+  if (S.tema === 'light') return false;
+  return matchMedia('(prefers-color-scheme: dark)').matches;
+}
+function applicaTema(t) {
+  S.tema = (t === 'light' || t === 'dark') ? t : 'auto';
+  const r = document.documentElement;
+  if (S.tema === 'auto') delete r.dataset.theme; else r.dataset.theme = S.tema;
+  store('tema', S.tema);
+  colorCache = {}; shadeCache = null;
+  draw();
+}
+
 let colorCache = {};
 function col(name) {
   if (!colorCache[name])
@@ -1879,9 +1896,26 @@ function openPanel(kind) {
         .map(([k, lab]) => `<div class="row"><div class="grow"><label for="L${k}">${lab}</label></div>
           <span class="switch"><input type="checkbox" id="L${k}" ${S.layers[k] ? 'checked' : ''}><span></span></span>
         </div>`).join('')}
+      </div>
+      <h3>Aspetto</h3>
+      <div class="card">
+        <div class="btn-row" id="temaRow">
+          ${[['auto','Automatico'],['light','Chiaro'],['dark','Scuro']]
+            .map(([k, lab]) => `<button class="btn${S.tema === k ? ' primary' : ''}"
+              style="flex:1 1 86px;padding-left:8px;padding-right:8px" data-tema="${k}">${lab}</button>`).join('')}
+        </div>
+        <p class="hint" style="margin-top:8px">Di sera il telefono passa allo scuro
+          da solo: da qui puoi tenere sempre la mappa chiara.</p>
       </div>`;
   }
   p.innerHTML = h;
+  const tr = $('temaRow');
+  if (tr) tr.onclick = ev => {
+    const b = ev.target.closest('[data-tema]'); if (!b) return;
+    applicaTema(b.dataset.tema);
+    for (const x of tr.querySelectorAll('[data-tema]'))
+      x.classList.toggle('primary', x.dataset.tema === S.tema);
+  };
   if ($('pClose')) $('pClose').onclick = () => { p.hidden = true; };
   if (kind === 'menu') {
     const bind = (id, key, fmt) => {
@@ -2458,6 +2492,16 @@ async function boot() {
   S.prefs = Object.assign(S.prefs, recall('prefs', {}));
   S.layers = Object.assign(S.layers, recall('layers', {}));
   for (const k of ['tram', 'light', 'banned', 'surface']) S.reports[k] = recall('rep_' + k, {});
+
+  S.tema = recall('tema', 'auto');
+  if (S.tema !== 'auto') document.documentElement.dataset.theme = S.tema;
+  // lasciando la scelta al telefono, la mappa deve seguirlo anche a pagina
+  // aperta: i colori sono in cache, vanno buttati.
+  try {
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+      if (S.tema === 'auto') { colorCache = {}; shadeCache = null; draw(); }
+    });
+  } catch (e) {}
 
   window.addEventListener('resize', resize);
   resize();
